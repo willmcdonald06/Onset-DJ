@@ -5,12 +5,14 @@
 //! whenever it is plugged in; everything also works from the keyboard. Run `dj --help`
 //! for options and keys.
 
+mod brand;
 mod browser;
 mod cli;
 mod frontend;
 mod library_worker;
 mod recorder;
 mod settings;
+mod tracklist;
 
 use std::time::Duration;
 
@@ -88,6 +90,8 @@ fn main() -> anyhow::Result<()> {
             ref keys,
             size: (width, height, scale),
             drag,
+            right_click,
+            hover,
         } => {
             let (mut frontend, controller) = build_frontend(&cli, &files)?;
             let size = dj_ui::FrameSize {
@@ -102,6 +106,7 @@ fn main() -> anyhow::Result<()> {
                 keys,
                 size,
                 drag,
+                (right_click, hover),
             )?;
             drop(controller);
             Ok(())
@@ -115,6 +120,9 @@ fn main() -> anyhow::Result<()> {
             // so audio stops when the UI exits.
             let (frontend, controller) = build_frontend(&cli, &files)?;
             let window = dj_ui::WindowConfig {
+                title: brand::NAME.to_string(),
+                app_id: brand::APP_ID.to_string(),
+                icon: Some((brand::window_icon(128), 128)),
                 fullscreen: cli.fullscreen,
                 prefer_wayland: cli.wayland,
                 ..Default::default()
@@ -172,14 +180,15 @@ fn screenshot(
     keys: &str,
     size: dj_ui::FrameSize,
     drag: Option<((i32, i32), (i32, i32))>,
+    (right_click, hover): (Option<(i32, i32)>, Option<(i32, i32)>),
 ) -> anyhow::Result<()> {
     use dj_ui::{Delegate as _, Input, Key};
     let mut offscreen = dj_ui::Offscreen::new().context("starting offscreen rendering")?;
     let started = std::time::Instant::now();
     let deadline = started + duration;
     let mut typed = keys.is_empty();
-    let mut dragged = drag.is_none();
-    let mut released = drag.is_none();
+    let mut dragged = drag.is_none() && right_click.is_none();
+    let mut released = drag.is_none() && right_click.is_none();
     // Render every frame, as the window would, so caches behave the same.
     let pixels = loop {
         if !typed && started.elapsed() >= duration / 2 {
@@ -216,6 +225,17 @@ fn screenshot(
             if let Some((_, (x, y))) = drag {
                 let (x, y) = (x as f32, y as f32);
                 frontend.on_input(Input::PointerUp { x, y });
+            }
+            if let Some((x, y)) = right_click {
+                let (x, y) = (x as f32, y as f32);
+                frontend.on_input(Input::PointerMove { x, y });
+                frontend.on_input(Input::SecondaryDown { x, y });
+                // The menu needs a frame drawn before it can be hovered.
+                let _ = frontend.scene(size);
+            }
+            if let Some((x, y)) = hover {
+                let (x, y) = (x as f32, y as f32);
+                frontend.on_input(Input::PointerMove { x, y });
             }
         }
         let scene = frontend.scene(size);
@@ -284,7 +304,11 @@ fn build_frontend(
         .unwrap_or_else(dj_library::Library::default_path);
     let library = open_library(&library_path);
     let worker = match library.is_some() {
-        true => match library_worker::LibraryWorker::spawn(library_path, music_folders(cli)) {
+        true => match library_worker::LibraryWorker::spawn(
+            library_path,
+            music_folders(cli),
+            files.settings.analysis.clone(),
+        ) {
             Ok(worker) => Some(worker),
             Err(err) => {
                 tracing::error!("can't start the library scanner: {err}");
@@ -436,6 +460,9 @@ fn start(cli: &Cli, settings: &Settings) -> anyhow::Result<Running> {
     handle
         .send(Command::SetQuantize(settings.quantize))
         .context("setting quantize")?;
+    handle
+        .send(Command::SetLoopStartsPlay(settings.loop_starts_play))
+        .context("setting how loops start")?;
     for deck in DeckId::ALL {
         let range = DeckAction::SetTempoRange(settings.tempo_range);
         handle

@@ -209,6 +209,8 @@ pub struct Engine {
     /// ([`RENDER_BLOCK`] stereo frames).
     record: RecordTap,
     record_block: Vec<f32>,
+    /// Starting a loop on a stopped deck starts it playing (Rekordbox's way).
+    loop_starts_play: bool,
 }
 
 /// Everything [`Engine::new`] creates.
@@ -268,6 +270,7 @@ impl Engine {
             mixer: Mixer::new(config.sample_rate),
             sampler: Sampler::new(config.sample_rate),
             sync: sync::Sync::default(),
+            loop_starts_play: false,
             state: initial,
             tone,
             record,
@@ -496,7 +499,15 @@ impl Engine {
                     && self.decks[index].is_moving()
                     && self.sync.is_follower(&self.decks, index)
                 {
-                    sync::align_phase(&mut self.decks, index);
+                    self.sync.align_phase(&mut self.decks, index);
+                }
+            }
+            DeckAction::AutoLoop { .. } | DeckAction::LoopOut | DeckAction::ReloopExit => {
+                let was_looping = self.decks[index].loop_active();
+                self.decks[index].apply(action);
+                let started = !was_looping && self.decks[index].loop_active();
+                if started && self.loop_starts_play && !self.decks[index].is_moving() {
+                    self.apply_deck(index, DeckAction::PlayPause);
                 }
             }
             _ => self.decks[index].apply(action),
@@ -508,6 +519,7 @@ impl Engine {
             Command::Deck { deck, action } => self.apply_deck(deck.index(), action),
             Command::SetQuantize(on) => self.set_quantize(on),
             Command::ToggleQuantize => self.set_quantize(!self.state.quantize),
+            Command::SetLoopStartsPlay(on) => self.loop_starts_play = on,
             Command::Channel { deck, control } => self.mixer.apply_channel(deck.index(), control),
             Command::Master(control) => self.mixer.apply_master(control),
             Command::Fx(control) => self.mixer.apply_fx(control),
@@ -865,6 +877,35 @@ mod tests {
     }
 
     #[test]
+    fn starting_a_loop_on_a_stopped_deck_plays_it_only_when_asked() {
+        for (setting, plays) in [(false, false), (true, true)] {
+            let (mut engine, mut handle) = synced_pair();
+            handle.send(Command::SetLoopStartsPlay(setting)).unwrap();
+            let auto_loop = DeckAction::AutoLoop { beats: 4.0 };
+            handle.send(Command::deck(DeckId::A, auto_loop)).unwrap();
+            render(&mut engine, 4800);
+            let d = *handle.snapshot().deck(DeckId::A);
+            assert!(d.loop_active, "setting {setting}");
+            assert_eq!(d.transport.is_moving(), plays, "setting {setting}");
+            // Ending the loop never starts or stops anything.
+            handle.send(Command::deck(DeckId::A, auto_loop)).unwrap();
+            render(&mut engine, 64);
+            let d = *handle.snapshot().deck(DeckId::A);
+            assert!(!d.loop_active);
+            assert_eq!(d.transport.is_moving(), plays);
+        }
+        // A deck already playing keeps playing.
+        let (mut engine, mut handle) = synced_pair();
+        handle.send(Command::SetLoopStartsPlay(true)).unwrap();
+        play(&mut handle, DeckId::B);
+        render(&mut engine, 64);
+        let auto_loop = DeckAction::AutoLoop { beats: 4.0 };
+        handle.send(Command::deck(DeckId::B, auto_loop)).unwrap();
+        render(&mut engine, 64);
+        assert!(handle.snapshot().deck(DeckId::B).transport.is_moving());
+    }
+
+    #[test]
     fn syncing_one_deck_makes_the_other_master_and_both_stay_synced() {
         let (mut engine, mut handle) = synced_pair();
         play(&mut handle, DeckId::A);
@@ -927,20 +968,46 @@ mod tests {
         assert!((bpm(&mut handle, DeckId::B) - expected).abs() < 0.05);
         assert!((bpm(&mut handle, DeckId::A) - expected).abs() < 0.05);
 
-        // Pushed off the beat, the follower is pulled back without jumping.
+        // Nudged off the grid's beat (to fix a grid that's slightly out), the follower
+        // stays where the nudge left it: sync holds the new offset.
         handle
             .send(Command::deck(DeckId::B, DeckAction::Nudge { amount: 0.1 }))
             .unwrap();
-        render(&mut engine, 4_800);
-        let pushed = phase_gap(&mut handle).abs();
+        for _ in 0..100 {
+            render(&mut engine, 480);
+        }
+        let pushed = phase_gap(&mut handle);
         for _ in 0..300 {
             render(&mut engine, 480);
         }
-        let settled = phase_gap(&mut handle).abs();
+        let held = phase_gap(&mut handle);
         assert!(
-            pushed > 0.01 && settled < 0.01,
-            "pushed {pushed}, settled {settled}"
+            pushed.abs() > 0.01 && (held - pushed).abs() < 0.002,
+            "pushed {pushed}, held {held}"
         );
+        // Nudging the master moves the offset too, rather than the follower chasing it.
+        handle
+            .send(Command::deck(DeckId::A, DeckAction::Nudge { amount: 0.1 }))
+            .unwrap();
+        for _ in 0..400 {
+            render(&mut engine, 480);
+        }
+        let moved = phase_gap(&mut handle);
+        assert!((moved - held).abs() > 0.01, "held {held}, moved {moved}");
+        for _ in 0..300 {
+            render(&mut engine, 480);
+        }
+        assert!((phase_gap(&mut handle) - moved).abs() < 0.002);
+
+        // SYNC on again starts from the grids.
+        sync(&mut handle, DeckId::B, false);
+        render(&mut engine, 480);
+        sync(&mut handle, DeckId::B, true);
+        for _ in 0..100 {
+            render(&mut engine, 480);
+        }
+        let gap = phase_gap(&mut handle).abs();
+        assert!(gap < 0.01, "resynced gap {gap}");
     }
 
     #[test]

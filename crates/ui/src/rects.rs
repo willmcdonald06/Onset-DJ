@@ -93,6 +93,7 @@ impl RectRenderer {
                 } => (2.0, [thickness, start, end, 0.0]),
                 Shape::Triangle { quarter_turns } => (3.0, [quarter_turns as f32, 0.0, 0.0, 0.0]),
                 Shape::Spike { quarter_turns } => (4.0, [quarter_turns as f32, 0.0, 0.0, 0.0]),
+                Shape::Star { outline } => (5.0, [outline, 0.0, 0.0, 0.0]),
             };
             let (c, c2) = (r.color, r.bottom.unwrap_or(r.color));
             self.staging.extend_from_slice(&[

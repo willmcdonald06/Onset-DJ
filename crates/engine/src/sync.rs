@@ -12,7 +12,12 @@
 //!   the master.
 //! - Turning SYNC off keeps the deck's current tempo (its fader moves there). If the
 //!   master turns SYNC off, the other synced deck becomes master.
-//! - Starting a following deck lands it on the master's beat.
+//! - Nudging (or scratching) either deck while synced sets where the follower sits
+//!   against the master's beat: the phase correction holds the offset the hand left,
+//!   rather than pulling back to the beatgrids. That is what a nudge is for: fixing
+//!   the sync when the grids are slightly off. Turning SYNC on again or loading a
+//!   track forgets the offset.
+//! - Starting a following deck lands it on the master's beat (plus that offset).
 //! - Master moves to whichever synced deck is playing: when the master stops (paused,
 //!   or its track ends) while the follower plays, or when a new track is loaded onto
 //!   the master (or it is ejected), the follower takes over at the tempo it is playing.
@@ -35,9 +40,12 @@ fn other(index: usize) -> usize {
 }
 
 /// Which deck leads, if any deck is synced.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Sync {
     master: Option<usize>,
+    /// Where the follower sits against the master's beat, in beats (as
+    /// [`phase_error`] measures it), set by nudging. The correction holds this.
+    offset: f64,
 }
 
 impl Sync {
@@ -63,6 +71,7 @@ impl Sync {
             return;
         }
         decks[deck].set_sync_lock(true);
+        self.offset = 0.0;
         let partner = other(deck);
         let master = match self.master {
             Some(master) => master,
@@ -77,7 +86,7 @@ impl Sync {
         if master != deck {
             match_tempo(decks, deck);
             if decks[deck].is_moving() {
-                align_phase(decks, deck);
+                self.align_phase(decks, deck);
             }
         }
     }
@@ -87,6 +96,7 @@ impl Sync {
             return;
         }
         decks[deck].set_sync_lock(false);
+        self.offset = 0.0;
         if self.master == Some(deck) {
             let partner = other(deck);
             self.master = match decks[partner].sync_lock() {
@@ -124,6 +134,8 @@ impl Sync {
     /// deck follows with a track of its own, the other deck takes over first, so the
     /// new track's tempo doesn't move it.
     pub fn before_load(&mut self, decks: &mut [Deck; 2], deck: usize) {
+        // A new track has its own grid: an offset nudged for the old one means nothing.
+        self.offset = 0.0;
         let partner = other(deck);
         if self.master == Some(deck) && decks[partner].sync_lock() && decks[partner].has_track() {
             self.hand_over(decks, partner);
@@ -133,6 +145,8 @@ impl Sync {
     fn hand_over(&mut self, decks: &mut [Deck; 2], to: usize) {
         decks[to].become_master();
         self.master = Some(to);
+        // Seen from the new follower, the same offset points the other way.
+        self.offset = -self.offset;
     }
 
     /// Update the follower's rate and phase correction. Call once per callback.
@@ -152,13 +166,19 @@ impl Sync {
         }
         let rate = matched_rate(decks, follower);
         let both_moving = decks[0].is_moving() && decks[1].is_moving();
-        let correction = match (
-            both_moving,
-            phase_error(decks, follower),
-            decks[follower].grid(),
-        ) {
+        let error = phase_error(decks, follower);
+        // While a hand is on either deck, follow it: wherever it leaves the phase is
+        // the new offset to hold.
+        if decks.iter().any(Deck::is_adjusting) {
+            if let (true, Some(error)) = (both_moving, error) {
+                self.offset = error;
+            }
+            decks[follower].set_sync_rates(rate, 0.0);
+            return;
+        }
+        let correction = match (both_moving, error, decks[follower].grid()) {
             (true, Some(error), Some(grid)) => {
-                let frames = error * grid.period;
+                let frames = wrap_half(error - self.offset) * grid.period;
                 (frames / (PHASE_CORRECTION_SECONDS * sample_rate as f64))
                     .clamp(-MAX_PHASE_CORRECTION, MAX_PHASE_CORRECTION) as f32
             }
@@ -196,15 +216,19 @@ fn phase_error(decks: &[Deck; 2], follower: usize) -> Option<f64> {
     Some(wrap_half(master_phase - follower_phase))
 }
 
-/// Jump `follower` onto the other deck's beat phase, if that deck is playing.
-pub fn align_phase(decks: &mut [Deck; 2], follower: usize) {
-    if !decks[other(follower)].is_moving() {
-        return;
+impl Sync {
+    /// Jump `follower` onto the other deck's beat phase (plus the nudged offset), if
+    /// that deck is playing.
+    pub fn align_phase(&self, decks: &mut [Deck; 2], follower: usize) {
+        if !decks[other(follower)].is_moving() {
+            return;
+        }
+        let (Some(error), Some(grid)) = (phase_error(decks, follower), decks[follower].grid())
+        else {
+            return;
+        };
+        // The master keeps playing while the follower fades out to jump, so aim for
+        // where its beat will be when the jump lands.
+        decks[follower].shift_in_time(wrap_half(error - self.offset) * grid.period);
     }
-    let (Some(error), Some(grid)) = (phase_error(decks, follower), decks[follower].grid()) else {
-        return;
-    };
-    // The master keeps playing while the follower fades out to jump, so aim for where
-    // its beat will be when the jump lands.
-    decks[follower].shift_in_time(error * grid.period);
 }

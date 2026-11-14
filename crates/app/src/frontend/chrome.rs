@@ -81,8 +81,8 @@ impl Painter {
         );
 
         // Left: the name, then audio health.
-        let (name, rest) = inner.split_left(self.px(30.0), self.px(12.0));
-        self.bold(name, "dj", 15.0, th().text, Align::Left);
+        let (name, rest) = inner.split_left(self.px(96.0), self.px(12.0));
+        self.wordmark(name);
         let (health, rest) = rest.split_left(self.px(118.0), self.px(10.0));
         self.audio_health(health, v.stats);
         // REC lights up and shows how long it has been recording.
@@ -142,6 +142,23 @@ impl Painter {
             let right = Area::new(right_x, rest.y, rest.right() - right_x, rest.height);
             self.fx_controls(left, right, &v.fx);
         }
+    }
+
+    /// The product's mark and name, left aligned in `area`.
+    fn wordmark(&mut self, area: Area) {
+        let (mark_w, mark_h) = (self.px(17.0), self.px(15.0));
+        let (mark, text) = area.split_left(mark_w, self.px(7.0));
+        let bottom = area.y + (area.height + mark_h) / 2.0;
+        for (i, (x, w, h)) in crate::brand::logo_bars(mark_w, mark_h).enumerate() {
+            let color = match i == crate::brand::LOGO_PEAK {
+                true => th().cue,
+                false => th().text,
+            };
+            self.push(Rect::new(mark.x + x, bottom - h, w, h, color).rounded(w / 2.0));
+        }
+        let (onset, dj) = text.split_left(self.px(47.0), self.px(4.0));
+        self.bold(onset, "ONSET", 14.0, th().strong_text, Align::Left);
+        self.bold(dj, "DJ", 14.0, th().cue, Align::Left);
     }
 
     /// The beat FX: ON, effect and length at `left`; target, level and tempo (TAP) at

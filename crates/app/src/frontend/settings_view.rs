@@ -1,5 +1,6 @@
-//! The settings screen: a panel over everything, one row per setting, each changed with
-//! ◂ ▸ (or by clicking its value). Changes apply and save at once.
+//! The settings screen: a panel over everything, with a page per subject chosen from a
+//! sidebar. Each page lists its settings, changed with ◂ ▸, a switch, or a click on the
+//! value. Changes apply and save at once.
 
 use dj_ui::{Align, Rect};
 
@@ -8,7 +9,75 @@ use super::painter::{Icon, Painter};
 use super::theme::*;
 use super::{Control, UiAction};
 
-/// One line on the settings screen.
+/// A page of the settings screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Audio,
+    Decks,
+    Display,
+    Analysis,
+    Controller,
+}
+
+impl SettingsTab {
+    pub const ALL: [SettingsTab; 5] = [
+        SettingsTab::Audio,
+        SettingsTab::Decks,
+        SettingsTab::Display,
+        SettingsTab::Analysis,
+        SettingsTab::Controller,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            SettingsTab::Audio => "Audio",
+            SettingsTab::Decks => "Decks",
+            SettingsTab::Display => "Display",
+            SettingsTab::Analysis => "Analysis",
+            SettingsTab::Controller => "Controller",
+        }
+    }
+
+    fn blurb(self) -> &'static str {
+        match self {
+            SettingsTab::Audio => "Where the sound goes, and how quickly it gets there",
+            SettingsTab::Decks => "How the decks behave when the app starts",
+            SettingsTab::Display => "Layout, colours and how keys are written",
+            SettingsTab::Analysis => "What the library works out about your tracks",
+            SettingsTab::Controller => "Your MIDI controller and what its controls do",
+        }
+    }
+
+    /// A few lines under the page's settings, if it has room for them.
+    fn note(self) -> &'static [&'static str] {
+        match self {
+            SettingsTab::Controller => &[
+                "Supported controllers work as soon as they're plugged in.",
+                "MIDI learn teaches it any other control: click a button, knob or fader on",
+                "screen, then move the one on the controller you want for it.",
+            ],
+            _ => &[],
+        }
+    }
+
+    /// The settings on this page, in order.
+    pub fn rows(self) -> impl Iterator<Item = SettingRow> {
+        SettingRow::ALL.into_iter().filter(move |r| r.tab() == self)
+    }
+
+    pub fn first_row(self) -> SettingRow {
+        self.rows().next().unwrap_or(SettingRow::Device)
+    }
+
+    /// The page `by` places away, wrapping round.
+    pub fn moved(self, by: i32) -> Self {
+        let n = Self::ALL.len() as i32;
+        let i = Self::ALL.iter().position(|&t| t == self).unwrap_or(0) as i32;
+        Self::ALL[(i + by).rem_euclid(n) as usize]
+    }
+}
+
+/// One setting on the settings screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingRow {
     Device,
@@ -17,23 +86,35 @@ pub enum SettingRow {
     TempoRange,
     KeyLock,
     Quantize,
+    LoopStartsPlay,
+    Layout,
     KeyNotation,
     Waveform,
     Theme,
+    AnalyseAuto,
+    AnalyseGrid,
+    AnalyseKey,
+    AnalyseStems,
     Midi,
 }
 
 impl SettingRow {
-    pub const ALL: [SettingRow; 10] = [
+    pub const ALL: [SettingRow; 16] = [
         SettingRow::Device,
         SettingRow::Buffer,
         SettingRow::Output,
         SettingRow::TempoRange,
         SettingRow::KeyLock,
         SettingRow::Quantize,
-        SettingRow::KeyNotation,
-        SettingRow::Waveform,
+        SettingRow::LoopStartsPlay,
+        SettingRow::Layout,
         SettingRow::Theme,
+        SettingRow::Waveform,
+        SettingRow::KeyNotation,
+        SettingRow::AnalyseAuto,
+        SettingRow::AnalyseGrid,
+        SettingRow::AnalyseKey,
+        SettingRow::AnalyseStems,
         SettingRow::Midi,
     ];
 
@@ -43,29 +124,59 @@ impl SettingRow {
             SettingRow::Buffer => "Buffer size",
             SettingRow::Output => "Outputs",
             SettingRow::TempoRange => "Tempo range",
-            SettingRow::KeyLock => "Key lock at start",
-            SettingRow::Quantize => "Quantize at start",
+            SettingRow::KeyLock => "Key lock",
+            SettingRow::Quantize => "Quantize",
+            SettingRow::LoopStartsPlay => "Loop starts playback",
+            SettingRow::Layout => "Layout",
             SettingRow::KeyNotation => "Key notation",
             SettingRow::Waveform => "Waveform colours",
             SettingRow::Theme => "Theme",
+            SettingRow::AnalyseAuto => "What to analyse",
+            SettingRow::AnalyseGrid => "BPM and beatgrid",
+            SettingRow::AnalyseKey => "Key",
+            SettingRow::AnalyseStems => "Stems",
             SettingRow::Midi => "MIDI controller",
         }
     }
 
-    /// The heading this row sits under.
-    fn section(self) -> &'static str {
+    /// The page this setting is on.
+    pub fn tab(self) -> SettingsTab {
         match self {
-            SettingRow::Device | SettingRow::Buffer | SettingRow::Output => "AUDIO",
-            SettingRow::TempoRange | SettingRow::KeyLock | SettingRow::Quantize => "DECKS",
-            SettingRow::KeyNotation | SettingRow::Waveform | SettingRow::Theme => "DISPLAY",
-            SettingRow::Midi => "CONTROLLER",
+            SettingRow::Device | SettingRow::Buffer | SettingRow::Output => SettingsTab::Audio,
+            SettingRow::TempoRange
+            | SettingRow::KeyLock
+            | SettingRow::Quantize
+            | SettingRow::LoopStartsPlay => SettingsTab::Decks,
+            SettingRow::Layout
+            | SettingRow::KeyNotation
+            | SettingRow::Waveform
+            | SettingRow::Theme => SettingsTab::Display,
+            SettingRow::AnalyseAuto
+            | SettingRow::AnalyseGrid
+            | SettingRow::AnalyseKey
+            | SettingRow::AnalyseStems => SettingsTab::Analysis,
+            SettingRow::Midi => SettingsTab::Controller,
         }
     }
 
-    /// The row `by` places away, clamped to the list.
+    /// On or off, drawn as a switch.
+    pub fn is_switch(self) -> bool {
+        matches!(
+            self,
+            SettingRow::KeyLock
+                | SettingRow::Quantize
+                | SettingRow::LoopStartsPlay
+                | SettingRow::AnalyseGrid
+                | SettingRow::AnalyseKey
+                | SettingRow::AnalyseStems
+        )
+    }
+
+    /// The row `by` places away on the same page, clamped to it.
     pub fn moved(self, by: i32) -> Self {
-        let i = Self::ALL.iter().position(|&r| r == self).unwrap_or(0) as i32;
-        Self::ALL[(i + by).clamp(0, Self::ALL.len() as i32 - 1) as usize]
+        let rows: Vec<_> = self.tab().rows().collect();
+        let i = rows.iter().position(|&r| r == self).unwrap_or(0) as i32;
+        rows[(i + by).clamp(0, rows.len() as i32 - 1) as usize]
     }
 }
 
@@ -74,6 +185,8 @@ impl SettingRow {
 pub enum SettingsAction {
     Open,
     Close,
+    /// Show a page (its first setting chosen).
+    Tab(SettingsTab),
     Select(SettingRow),
     /// Choose the previous (-1) or next (+1) value.
     Step(SettingRow, i32),
@@ -88,6 +201,8 @@ pub struct RowView {
     pub detail: String,
     /// Detail drawn as a warning (e.g. the device fell back to another setup).
     pub warn: bool,
+    /// For a switch: whether it is on.
+    pub on: bool,
 }
 
 pub struct SettingsView<'a> {
@@ -107,21 +222,31 @@ impl Painter {
                 Control::Button(UiAction::Settings(SettingsAction::Close)),
             );
 
-            let row_h = p.px(46.0);
-            let heading_h = p.px(24.0);
-            let sections = 4.0;
-            let w = p.px(640.0).min(layout.width - p.px(32.0));
-            let h = (row_h * v.rows.len() as f32 + heading_h * sections + p.px(118.0))
-                .min(layout.height - p.px(16.0));
-            let panel = Area::new((layout.width - w) / 2.0, (layout.height - h) / 2.0, w, h);
+            let tab = v.selected.tab();
+            let row_h = p.px(62.0);
+            let most_rows = SettingsTab::ALL
+                .iter()
+                .map(|t| t.rows().count())
+                .max()
+                .unwrap_or(1) as f32;
+            // Every page is drawn the same size, so switching pages doesn't jump.
+            let w = p.px(820.0).min(layout.width - p.px(32.0));
+            let h = (row_h * most_rows + p.px(150.0)).min(layout.height - p.px(16.0));
+            let panel = Area::new(
+                ((layout.width - w) / 2.0).round(),
+                ((layout.height - h) / 2.0).round(),
+                w,
+                h,
+            );
+            let radius = p.px(10.0);
             p.push(
                 Rect::new(panel.x, panel.y, panel.width, panel.height, th().popup)
                     .gradient(th().popup_bottom)
-                    .rounded(p.px(8.0)),
+                    .rounded(radius),
             );
             p.push(
                 Rect::new(panel.x, panel.y, panel.width, panel.height, th().line)
-                    .rounded(p.px(8.0))
+                    .rounded(radius)
                     .stroke(p.px(1.0)),
             );
             p.hit(
@@ -129,111 +254,265 @@ impl Painter {
                 Control::Button(UiAction::Settings(SettingsAction::Nothing)),
             );
 
-            let inner = panel.inset(p.px(20.0));
-            let (title, rest) = inner.split_top(p.px(28.0), p.px(8.0));
-            p.bold(title, "Settings", 16.0, th().text, Align::Left);
-            let (close, hints) = title.split_right(p.px(72.0), p.px(12.0));
-            p.label(
-                hints,
-                "↑↓ choose   ◂ ▸ change   Esc close",
-                10.0,
+            // The sidebar: the pages.
+            let (side, main) = panel.split_left(p.px(190.0).min(w * 0.3), 0.0);
+            let side = side.inset(p.px(8.0));
+            p.rounded(side, p.px(7.0), th().well);
+            let side_inner = side.inset(p.px(10.0));
+            let (title, mut tabs) = side_inner.split_top(p.px(34.0), p.px(10.0));
+            p.icon(
+                Area::new(title.x, title.y, p.px(20.0), title.height),
+                Icon::Settings,
+                p.px(12.0),
                 th().soft_text,
-                Align::Right,
             );
+            p.bold(
+                Area::new(
+                    title.x + p.px(28.0),
+                    title.y,
+                    title.width - p.px(28.0),
+                    title.height,
+                ),
+                "Settings",
+                15.0,
+                th().strong_text,
+                Align::Left,
+            );
+            for (i, t) in SettingsTab::ALL.into_iter().enumerate() {
+                let (item, rest) = tabs.split_top(p.px(36.0), p.px(4.0));
+                tabs = rest;
+                p.settings_tab(item, t, i + 1, t == tab);
+            }
+            let saved = Area::new(
+                side_inner.x,
+                side_inner.bottom() - p.px(16.0),
+                side_inner.width,
+                p.px(16.0),
+            );
+            p.label(
+                saved,
+                "Changes save as you make them",
+                9.5,
+                th().dim_text,
+                Align::Left,
+            );
+
+            // The page.
+            let page = main.inset(p.px(24.0));
+            let page = Area::new(
+                page.x - p.px(6.0),
+                page.y - p.px(4.0),
+                page.width + p.px(6.0),
+                page.height + p.px(4.0),
+            );
+            let (head, rest) = page.split_top(p.px(46.0), p.px(10.0));
+            let (heading, blurb) = head.split_top(p.px(24.0), 0.0);
+            let (close, heading) = heading.split_right(p.px(64.0), p.px(12.0));
+            let close = Area::new(close.x, close.y, close.width, p.px(26.0));
+            p.bold(heading, tab.title(), 18.0, th().strong_text, Align::Left);
+            p.label(blurb, tab.blurb(), 11.0, th().soft_text, Align::Left);
             p.button(
                 close,
-                "CLOSE",
+                "ESC",
                 false,
                 th().text,
                 UiAction::Settings(SettingsAction::Close),
             );
+            p.fill(
+                Area::new(rest.x, rest.y - p.px(5.0), rest.width, p.px(1.0)),
+                th().line,
+            );
 
-            let (list, footer) = rest.split_top(rest.height - p.px(28.0), p.px(4.0));
-            let mut y = list.y;
-            let mut section = "";
-            for row in v.rows {
-                if row.row.section() != section {
-                    section = row.row.section();
-                    let heading = Area::new(list.x, y, list.width, heading_h);
-                    p.bold(heading, section, 10.0, th().soft_text, Align::Left);
-                    y += heading_h;
+            let (list, footer) = rest.split_top(rest.height - p.px(22.0), p.px(4.0));
+            let rows: Vec<&RowView> = v.rows.iter().filter(|r| r.row.tab() == tab).collect();
+            // A window too short for the page scrolls it to keep the chosen row in view.
+            let chosen = rows.iter().position(|r| r.row == v.selected).unwrap_or(0) as f32;
+            let total = row_h * rows.len() as f32;
+            let scroll = (row_h * (chosen + 1.0) - list.height)
+                .max(0.0)
+                .min((total - list.height).max(0.0));
+            for (i, row) in rows.iter().enumerate() {
+                let y = list.y + row_h * i as f32 - scroll;
+                if y < list.y - 0.5 || y + row_h > list.bottom() + 0.5 {
+                    continue;
                 }
                 let area = Area::new(list.x, y, list.width, row_h);
                 p.setting_row(area, row, row.row == v.selected);
-                y += row_h;
             }
 
+            let mut y = list.y + total - scroll + p.px(14.0);
+            for line in tab.note() {
+                let at = Area::new(list.x + p.px(12.0), y, list.width - p.px(24.0), p.px(17.0));
+                if at.bottom() > list.bottom() {
+                    break;
+                }
+                p.label(at, *line, 10.5, th().dim_text, Align::Left);
+                y += p.px(17.0);
+            }
+
+            let (hints, saved) =
+                footer.split_right(p.px(260.0).min(footer.width / 2.0), p.px(16.0));
             p.label(
-                footer,
-                format!("Changes apply at once and are saved to {}", v.path),
-                10.0,
-                th().soft_text,
+                hints,
+                "↑↓ choose    ◂ ▸ change    Tab next page    Esc close",
+                9.5,
+                th().dim_text,
+                Align::Right,
+            );
+            p.label(
+                saved,
+                format!("Saved to {}", v.path),
+                9.5,
+                th().dim_text,
                 Align::Left,
             );
         });
     }
 
-    fn setting_row(&mut self, area: Area, row: &RowView, selected: bool) {
-        let id = row.row;
-        if selected {
-            self.rounded(area, self.px(4.0), th().selected_row);
+    fn settings_tab(&mut self, area: Area, tab: SettingsTab, number: usize, active: bool) {
+        if active {
+            self.rounded(area, self.px(5.0), th().selected_row);
+            let bar = Area::new(
+                area.x,
+                area.y + self.px(9.0),
+                self.px(3.0),
+                area.height - self.px(18.0),
+            );
+            self.rounded(bar, self.px(1.5), th().cue);
         }
+        let inner = area.inset_x(self.px(14.0));
+        let (num, name) = inner.split_right(self.px(16.0), self.px(4.0));
+        match active {
+            true => self.bold(name, tab.title(), 12.5, th().strong_text, Align::Left),
+            false => self.label(name, tab.title(), 12.5, th().soft_text, Align::Left),
+        }
+        self.label(num, number.to_string(), 9.5, th().dim_text, Align::Right);
         self.hit(
             area,
+            Control::Button(UiAction::Settings(SettingsAction::Tab(tab))),
+        );
+    }
+
+    fn setting_row(&mut self, area: Area, row: &RowView, selected: bool) {
+        let id = row.row;
+        let card = Area::new(
+            area.x,
+            area.y + self.px(3.0),
+            area.width,
+            area.height - self.px(6.0),
+        );
+        if selected {
+            self.rounded(card, self.px(6.0), th().selected_row.with_alpha(0.6));
+        }
+        self.hit(
+            card,
             Control::Button(UiAction::Settings(SettingsAction::Select(id))),
         );
-        let inner = area.inset_x(self.px(10.0));
-        let (label, rest) = inner.split_left(self.px(150.0), self.px(10.0));
-        self.label(label, id.label(), 12.0, th().text, Align::Left);
-
-        let control_h = self.px(26.0);
-        let top = area.y + self.px(4.0);
-        let step = self.px(26.0);
-        let value_w = (rest.width - step * 2.0 - self.px(8.0)).max(self.px(60.0));
-        let prev = Area::new(rest.x, top, step, control_h);
-        let value = Area::new(prev.right() + self.px(4.0), top, value_w, control_h);
-        let next = Area::new(value.right() + self.px(4.0), top, step, control_h);
-        self.icon_button(
-            prev,
-            Icon::Left,
-            false,
-            th().text,
-            UiAction::Settings(SettingsAction::Step(id, -1)),
+        let inner = card.inset_x(self.px(12.0));
+        let pad = self.px(9.0);
+        let top = Area::new(inner.x, card.y + pad, inner.width, self.px(26.0));
+        let detail = Area::new(
+            inner.x,
+            top.bottom() + self.px(2.0),
+            inner.width,
+            card.bottom() - top.bottom() - pad,
         );
-        self.well(value);
+        let control_w = self.px(250.0).min(inner.width * 0.55);
+        let (control, label) = top.split_right(control_w, self.px(12.0));
         let ink = match selected {
-            true => th().text,
+            true => th().strong_text,
             false => th().text,
         };
-        self.bold(
-            value.inset_x(self.px(8.0)),
-            &row.value,
-            11.0,
-            ink,
-            Align::Left,
-        );
-        self.hit(
-            value,
-            Control::Button(UiAction::Settings(SettingsAction::Step(id, 1))),
-        );
-        self.icon_button(
-            next,
-            Icon::Right,
-            false,
-            th().text,
-            UiAction::Settings(SettingsAction::Step(id, 1)),
-        );
-        let detail = Area::new(
-            value.x + self.px(8.0),
-            value.bottom(),
-            value.width,
-            area.bottom() - value.bottom(),
-        );
-        let ink = match row.warn {
+        self.bold(label, id.label(), 12.5, ink, Align::Left);
+        let detail_ink = match row.warn {
             true => th().warning,
             false => th().soft_text,
         };
-        self.label(detail, &row.detail, 10.0, ink, Align::Left);
+        self.label(detail, &row.detail, 10.5, detail_ink, Align::Left);
+
+        let step = |by| UiAction::Settings(SettingsAction::Step(id, by));
+        if id.is_switch() {
+            self.switch(control, row.on, step(1));
+        } else if id == SettingRow::Midi {
+            let (learn, value) = control.split_right(self.px(96.0), self.px(6.0));
+            self.well(value);
+            self.bold(
+                value.inset_x(self.px(10.0)),
+                &row.value,
+                11.0,
+                th().text,
+                Align::Left,
+            );
+            self.button(learn, "MIDI LEARN", false, th().warning, step(1));
+        } else {
+            let arrow = self.px(28.0);
+            let (prev, rest) = control.split_left(arrow, self.px(4.0));
+            let (next, value) = rest.split_right(arrow, self.px(4.0));
+            self.icon_button(prev, Icon::Left, false, th().text, step(-1));
+            self.well(value);
+            self.bold(
+                value.inset_x(self.px(10.0)),
+                &row.value,
+                11.0,
+                th().text,
+                Align::Center,
+            );
+            self.hit(value, Control::Button(step(1)));
+            self.icon_button(next, Icon::Right, false, th().text, step(1));
+        }
+    }
+
+    /// An on/off switch at the right of `area`, with its state written beside it.
+    fn switch(&mut self, area: Area, on: bool, action: UiAction) {
+        let h = self.px(22.0);
+        let w = self.px(42.0);
+        let track = Area::new(area.right() - w, area.y + (area.height - h) / 2.0, w, h);
+        let accent = th().play;
+        match on {
+            true => self.rounded(track, h / 2.0, accent),
+            false => {
+                self.rounded(track, h / 2.0, th().well);
+                self.push(
+                    Rect::new(track.x, track.y, track.width, track.height, th().line)
+                        .rounded(h / 2.0)
+                        .stroke(self.px(1.0)),
+                );
+            }
+        }
+        let knob = h - self.px(6.0);
+        let kx = match on {
+            true => track.right() - self.px(3.0) - knob,
+            false => track.x + self.px(3.0),
+        };
+        let knob_ink = match on {
+            true => ink_on(accent),
+            false => th().soft_text,
+        };
+        self.rounded(
+            Area::new(kx, track.y + self.px(3.0), knob, knob),
+            knob / 2.0,
+            knob_ink,
+        );
+        let state = Area::new(
+            area.x,
+            area.y,
+            track.x - area.x - self.px(10.0),
+            area.height,
+        );
+        let (text, ink) = match on {
+            true => ("On", th().text),
+            false => ("Off", th().soft_text),
+        };
+        self.label(state, text, 11.0, ink, Align::Right);
+        self.hit(
+            Area::new(
+                state.right() - self.px(30.0),
+                area.y,
+                area.right() - state.right() + self.px(30.0),
+                area.height,
+            ),
+            Control::Button(action),
+        );
     }
 }
 

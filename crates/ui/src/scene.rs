@@ -56,6 +56,9 @@ pub enum Shape {
     /// A triangle stretched to the bounds: its base along one edge, its tip at the
     /// middle of the opposite edge. Points right, turned like [`Shape::Triangle`].
     Spike { quarter_turns: u8 },
+    /// A five-pointed star, point up, filling the bounds; just its outline, `outline`
+    /// pixels thick, if that is more than 0.
+    Star { outline: f32 },
 }
 
 /// A shape in an axis-aligned box. Origin is the top-left of the window.
@@ -189,12 +192,15 @@ pub struct WaveformView {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    /// Track frame at the left edge (may be negative: before the start is blank).
+    /// Track frame at the left edge (the bottom edge when vertical; may be negative:
+    /// before the start is blank).
     pub start_frame: f64,
     pub frames_per_pixel: f64,
     /// 1.0 is normal; lower dims the waveform.
     pub brightness: f32,
     pub style: WaveformStyle,
+    /// Time runs up the view (later audio higher), amplitude across it.
+    pub vertical: bool,
 }
 
 #[derive(Debug, Clone)]

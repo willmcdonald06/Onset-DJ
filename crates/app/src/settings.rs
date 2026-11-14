@@ -33,6 +33,67 @@ impl Default for SamplerBank {
     }
 }
 
+/// How the main screen is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisplayMode {
+    /// Full-width waveforms stacked on top, deck panels and mixer below, browser at
+    /// the bottom.
+    #[default]
+    Classic,
+    /// Waveforms running top to bottom, side by side between the deck panels (as in
+    /// Serato's vertical layout).
+    Vertical,
+    /// For preparing sets: slim waveforms, no deck panels or mixer, a tall browser.
+    Browse,
+}
+
+impl DisplayMode {
+    pub const ALL: [DisplayMode; 3] = [
+        DisplayMode::Classic,
+        DisplayMode::Vertical,
+        DisplayMode::Browse,
+    ];
+}
+
+/// What the app analyses, and when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnalysisSettings {
+    /// Analyse every track in the library in the background. Off: only tracks picked
+    /// in the browser (Analyse), and tracks loaded onto a deck.
+    pub auto: bool,
+    /// Find the tempo and beatgrid.
+    pub grid: bool,
+    /// Find the musical key.
+    pub key: bool,
+    /// Separate stems (with the offline analyzer; slow: minutes per track).
+    pub stems: bool,
+    /// The offline analyzer script (`tools/analyze/analyze.py`); found by itself when
+    /// not set.
+    pub analyzer: Option<PathBuf>,
+}
+
+impl Default for AnalysisSettings {
+    fn default() -> Self {
+        Self {
+            auto: false,
+            grid: true,
+            key: true,
+            stems: false,
+            analyzer: None,
+        }
+    }
+}
+
+impl AnalysisSettings {
+    /// The in-app analyses these ask for.
+    pub fn parts(&self) -> dj_analysis::Parts {
+        dj_analysis::Parts {
+            grid: self.grid,
+            key: self.key,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// How keys are written: Open Key (default), Camelot or musical names.
@@ -41,6 +102,7 @@ pub struct Settings {
     pub waveform: WaveformStyle,
     /// A built-in theme or a theme file's name.
     pub theme: String,
+    pub display_mode: DisplayMode,
     /// Substring of the output device's name; `None` for the system default.
     pub audio_device: Option<String>,
     /// Period size in frames; `None` for the device's default.
@@ -53,6 +115,9 @@ pub struct Settings {
     pub key_lock: bool,
     /// Whether quantize is on when the app starts.
     pub quantize: bool,
+    /// Starting a loop on a stopped deck starts it playing (Rekordbox does this).
+    pub loop_starts_play: bool,
+    pub analysis: AnalysisSettings,
     pub sampler: SamplerBank,
 }
 
@@ -63,6 +128,7 @@ impl Default for Settings {
             key_notation: KeyNotation::default(),
             waveform: WaveformStyle::default(),
             theme: "dark".to_string(),
+            display_mode: DisplayMode::default(),
             audio_device: audio.device,
             buffer_frames: audio.buffer_frames,
             sample_rate: audio.sample_rate,
@@ -70,6 +136,8 @@ impl Default for Settings {
             tempo_range: TempoRange::default(),
             key_lock: true,
             quantize: true,
+            loop_starts_play: false,
+            analysis: AnalysisSettings::default(),
             sampler: SamplerBank::default(),
         }
     }
@@ -81,6 +149,7 @@ pub struct Overrides {
     pub key_notation: Option<KeyNotation>,
     pub waveform: Option<WaveformStyle>,
     pub theme: Option<String>,
+    pub display_mode: Option<DisplayMode>,
     pub audio_device: Option<String>,
     /// `Some(None)`: the device default (`--buffer default`).
     pub buffer_frames: Option<Option<u32>>,
@@ -98,6 +167,9 @@ impl Settings {
         }
         if let Some(theme) = &overrides.theme {
             self.theme = theme.clone();
+        }
+        if let Some(mode) = overrides.display_mode {
+            self.display_mode = mode;
         }
         if let Some(device) = &overrides.audio_device {
             self.audio_device = Some(device.clone());
@@ -207,14 +279,30 @@ impl Settings {
              tempo_range = {range}\n\
              key_lock = {key_lock}\n\
              quantize = {quantize}\n\
+             # Starting a loop on a stopped deck starts it playing (as Rekordbox does).\n\
+             loop_starts_play = {loop_starts_play}\n\
+             \n\
+             [analysis]\n\
+             # Analyse the whole library in the background; false analyses only the\n\
+             # tracks you pick (right-click > Analyse) and tracks loaded onto a deck.\n\
+             auto = {auto}\n\
+             beatgrid = {grid}\n\
+             key = {key}\n\
+             # Stems need the offline analyzer (tools/analyze) and take minutes a track.\n\
+             stems = {stems}\n\
+             {analyzer}\
              \n\
              [display]\n\
              # \"open\", \"camelot\" or \"musical\".\n\
              key_notation = \"{notation}\"\n\
              # \"spectrum\" or \"bands\".\n\
              waveform = \"{waveform}\"\n\
-             # A built-in theme (dark, contrast, daylight) or a file in themes/.\n\
+             # A built-in theme (dark, contrast, daylight, gruvbox, gruvbox-light,\n\
+             # catppuccin-mocha, catppuccin-latte, everforest, nord, dracula,\n\
+             # tokyo-night, solarized-dark, rose-pine) or a file in themes/.\n\
              theme = {theme}\n\
+             # \"classic\", \"vertical\" or \"browse\".\n\
+             layout = \"{layout}\"\n\
              \n\
              [sampler]\n\
              # One file per slot (\"\" for empty), and one-shot, gate or loop.\n\
@@ -228,6 +316,17 @@ impl Settings {
             range = tempo_range_percent(self.tempo_range),
             key_lock = self.key_lock,
             quantize = self.quantize,
+            loop_starts_play = self.loop_starts_play,
+            auto = self.analysis.auto,
+            grid = self.analysis.grid,
+            key = self.analysis.key,
+            stems = self.analysis.stems,
+            analyzer = match &self.analysis.analyzer {
+                Some(path) => format!("analyzer = {}\n", toml_string(&path.to_string_lossy())),
+                None => "# analyzer = \"/path/to/tools/analyze/analyze.py\"   (found by itself)\n"
+                    .to_string(),
+            },
+            layout = display_mode_name(self.display_mode),
             notation = key_notation_name(self.key_notation),
             waveform = waveform_style_name(self.waveform),
             theme = toml_string(&self.theme),
@@ -262,7 +361,18 @@ struct File {
     audio: AudioFile,
     decks: DecksFile,
     display: DisplayFile,
+    analysis: AnalysisFile,
     sampler: SamplerFile,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct AnalysisFile {
+    auto: Option<bool>,
+    beatgrid: Option<bool>,
+    key: Option<bool>,
+    stems: Option<bool>,
+    analyzer: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -289,6 +399,7 @@ struct DecksFile {
     tempo_range: Option<u32>,
     key_lock: Option<bool>,
     quantize: Option<bool>,
+    loop_starts_play: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -297,6 +408,7 @@ struct DisplayFile {
     key_notation: Option<String>,
     waveform: Option<String>,
     theme: Option<String>,
+    layout: Option<String>,
 }
 
 impl File {
@@ -333,6 +445,31 @@ impl File {
         }
         if let Some(on) = self.decks.quantize {
             s.quantize = on;
+        }
+        if let Some(on) = self.decks.loop_starts_play {
+            s.loop_starts_play = on;
+        }
+        let a = &mut s.analysis;
+        for (value, field) in [
+            (self.analysis.auto, &mut a.auto),
+            (self.analysis.beatgrid, &mut a.grid),
+            (self.analysis.key, &mut a.key),
+            (self.analysis.stems, &mut a.stems),
+        ] {
+            if let Some(on) = value {
+                *field = on;
+            }
+        }
+        a.analyzer = self
+            .analysis
+            .analyzer
+            .filter(|p| !p.trim().is_empty())
+            .map(PathBuf::from);
+        if let Some(name) = self.display.layout {
+            match parse_display_mode(&name) {
+                Some(mode) => s.display_mode = mode,
+                None => problems.push(format!("layout = {name:?} isn't known")),
+            }
         }
         if let Some(name) = self.display.key_notation {
             match parse_key_notation(&name) {
@@ -408,6 +545,24 @@ pub fn parse_waveform_style(value: &str) -> Option<WaveformStyle> {
         "spectrum" | "rgb" => Some(WaveformStyle::Spectrum),
         "bands" | "3band" | "three-band" => Some(WaveformStyle::ThreeBand),
         _ => None,
+    }
+}
+
+/// Parse a `--layout` value.
+pub fn parse_display_mode(value: &str) -> Option<DisplayMode> {
+    match value.to_ascii_lowercase().as_str() {
+        "classic" | "horizontal" => Some(DisplayMode::Classic),
+        "vertical" => Some(DisplayMode::Vertical),
+        "browse" | "library" | "prepare" => Some(DisplayMode::Browse),
+        _ => None,
+    }
+}
+
+fn display_mode_name(mode: DisplayMode) -> &'static str {
+    match mode {
+        DisplayMode::Classic => "classic",
+        DisplayMode::Vertical => "vertical",
+        DisplayMode::Browse => "browse",
     }
 }
 
@@ -505,6 +660,7 @@ mod tests {
             key_notation: KeyNotation::Camelot,
             waveform: WaveformStyle::ThreeBand,
             theme: "my \"own\"".to_string(),
+            display_mode: DisplayMode::Vertical,
             audio_device: Some("DJ-505 \"USB\"".to_string()),
             buffer_frames: None,
             sample_rate: 44_100,
@@ -512,6 +668,14 @@ mod tests {
             tempo_range: TempoRange::Percent16,
             key_lock: false,
             quantize: false,
+            loop_starts_play: true,
+            analysis: AnalysisSettings {
+                auto: true,
+                grid: false,
+                key: true,
+                stems: true,
+                analyzer: Some(PathBuf::from("/opt/dj/analyze.py")),
+            },
             sampler: SamplerBank {
                 paths: std::array::from_fn(|i| match i {
                     2 => Some(PathBuf::from("/music/air horn.wav")),

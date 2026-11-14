@@ -29,6 +29,10 @@ pub enum Mode {
         /// A mouse drag from one point to another (pixels), done halfway through
         /// after the keys and released three quarters of the way in.
         drag: Option<((i32, i32), (i32, i32))>,
+        /// A right click at a point (pixels), done just after the drag.
+        right_click: Option<(i32, i32)>,
+        /// Then a pointer move to a point (to hover a menu line).
+        hover: Option<(i32, i32)>,
     },
     /// Write a theme file to edit, `themes/NAME.toml`, and exit.
     WriteTheme {
@@ -96,15 +100,17 @@ impl Cli {
                 "--midi-monitor-all" => cli.mode = Mode::MidiMonitor { all: true },
                 "--screenshot" => {
                     let path = PathBuf::from(value(&mut args, &arg)?);
-                    let (millis, keys, size, drag) = match &cli.mode {
+                    let (millis, keys, size, drag, right_click, hover) = match &cli.mode {
                         Mode::Screenshot {
                             millis,
                             keys,
                             size,
                             drag,
+                            right_click,
+                            hover,
                             ..
-                        } => (*millis, keys.clone(), *size, *drag),
-                        _ => (3000, String::new(), (1280, 800, 100), None),
+                        } => (*millis, keys.clone(), *size, *drag, *right_click, *hover),
+                        _ => (3000, String::new(), (1280, 800, 100), None, None, None),
                     };
                     cli.mode = Mode::Screenshot {
                         path,
@@ -112,6 +118,8 @@ impl Cli {
                         keys,
                         size,
                         drag,
+                        right_click,
+                        hover,
                     };
                 }
                 "--screenshot-after" => {
@@ -131,6 +139,26 @@ impl Cli {
                     match &mut cli.mode {
                         Mode::Screenshot { drag, .. } => *drag = Some(parsed),
                         _ => bail!("--screenshot-drag needs --screenshot first"),
+                    }
+                }
+                "--screenshot-right-click" => {
+                    let text = value(&mut args, &arg)?;
+                    let parsed = parse_point(&text).with_context(|| {
+                        format!("--screenshot-right-click takes X,Y in pixels, not {text:?}")
+                    })?;
+                    match &mut cli.mode {
+                        Mode::Screenshot { right_click, .. } => *right_click = Some(parsed),
+                        _ => bail!("--screenshot-right-click needs --screenshot first"),
+                    }
+                }
+                "--screenshot-move" => {
+                    let text = value(&mut args, &arg)?;
+                    let parsed = parse_point(&text).with_context(|| {
+                        format!("--screenshot-move takes X,Y in pixels, not {text:?}")
+                    })?;
+                    match &mut cli.mode {
+                        Mode::Screenshot { hover, .. } => *hover = Some(parsed),
+                        _ => bail!("--screenshot-move needs --screenshot first"),
                     }
                 }
                 "--screenshot-size" => {
@@ -178,6 +206,13 @@ impl Cli {
                     };
                 }
                 "--theme" => cli.overrides.theme = Some(value(&mut args, &arg)?),
+                "--layout" => {
+                    let text = value(&mut args, &arg)?;
+                    let mode = crate::settings::parse_display_mode(&text).with_context(|| {
+                        format!("--layout takes classic, vertical or browse, not {text:?}")
+                    })?;
+                    cli.overrides.display_mode = Some(mode);
+                }
                 "--write-theme" => {
                     cli.mode = Mode::WriteTheme {
                         name: value(&mut args, &arg)?,
@@ -221,12 +256,13 @@ impl Cli {
 
 /// `X1,Y1:X2,Y2`.
 fn parse_drag(text: &str) -> Option<((i32, i32), (i32, i32))> {
-    let point = |p: &str| {
-        let (x, y) = p.split_once(',')?;
-        Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
-    };
     let (from, to) = text.split_once(':')?;
-    Some((point(from)?, point(to)?))
+    Some((parse_point(from)?, parse_point(to)?))
+}
+
+fn parse_point(text: &str) -> Option<(i32, i32)> {
+    let (x, y) = text.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
 
 fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> anyhow::Result<String> {
@@ -236,7 +272,7 @@ fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> anyhow::Result<
 #[allow(clippy::print_stdout)]
 pub fn print_help() {
     println!(
-        "dj — two-deck DJ software
+        "Onset DJ — two-deck DJ software
 
 USAGE: dj [OPTIONS] [FILE_A] [FILE_B]
 
@@ -261,11 +297,15 @@ OPTIONS:
                        \n is Enter, ←→↑↓ are the arrow keys);
                        --screenshot-size WxH[@SCALE] sets the size;
                        --screenshot-drag X1,Y1:X2,Y2 drags the mouse halfway
-                       through and lets go at three quarters
+                       through and lets go at three quarters;
+                       --screenshot-right-click X,Y right-clicks after that,
+                       and --screenshot-move X,Y then moves the pointer
   --music DIR          Music folder to scan into the library (repeatable). Default:
                        ~/Music. USB drives are added when plugged in
-  --theme NAME         Theme for this run: dark, contrast, daylight or a file in
-                       themes/ next to the settings file
+  --theme NAME         Theme for this run: a built-in one (dark, gruvbox,
+                       catppuccin, everforest, nord...) or a file in themes/
+                       next to the settings file
+  --layout MODE        Screen layout for this run: classic, vertical or browse
   --write-theme NAME   Write themes/NAME.toml (every colour, from the current
                        built-in theme) to edit, then exit. Saved edits show at once
   --recordings DIR     Where REC saves the main output (24-bit WAV). Default:

@@ -5,6 +5,7 @@ mod browser_view;
 mod chrome;
 mod deck_view;
 mod layout;
+mod menu_view;
 mod mixer_view;
 mod painter;
 mod settings_view;
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use dj_analysis::Key as MusicalKey;
 use dj_analysis::KeyNotation;
-use dj_analysis::{TrackAnalysis, Transient};
+use dj_analysis::{Parts as AnalysisParts, TrackAnalysis, Transient};
 use dj_audio_io::{AudioOutput, BufferGrown, CallbackStats};
 use dj_engine::{
     ChannelControl, Command, DeckAction, DeckId, DeckSnapshot, EngineHandle, EngineSnapshot,
@@ -28,9 +29,10 @@ use dj_library::{AnalysisSource, CollectionKind, CueKind, Library, StoredCue};
 use dj_ui::WaveformStyle;
 
 use crate::browser::{Browser, Column, Filter, MatchRef, track_key};
-use crate::library_worker::{LibraryWorker, WorkerEvent, to_library, trusted_grid};
+use crate::library_worker::{LibraryWorker, WorkerEvent, find_analyzer, to_library, trusted_grid};
 use crate::recorder::{self, RecordEvent, Recorder};
-use crate::settings::{BUFFER_CHOICES, Settings, tempo_range_percent};
+use crate::settings::{BUFFER_CHOICES, DisplayMode, Settings, tempo_range_percent};
+use crate::tracklist::{self, Tracklist};
 use dj_control::{ControlRequest, DeckTarget, GlobalTarget, Target, UiEvent};
 use dj_engine::BeatGrid;
 use dj_loader::{LoadEvent, Loader, TrackInfo};
@@ -41,9 +43,12 @@ use browser_view::BrowserView;
 use chrome::TopBar;
 use deck_view::{DeckView, KeyDisplay};
 use layout::{Area, Layout};
+use menu_view::{ContextMenu, Entry, MenuItem, MenuView};
 use mixer_view::MixerView;
 use painter::Painter;
-use settings_view::{LearnAction, LearnBar, RowView, SettingRow, SettingsAction, SettingsView};
+use settings_view::{
+    LearnAction, LearnBar, RowView, SettingRow, SettingsAction, SettingsTab, SettingsView,
+};
 
 const SEEK_SECONDS: f32 = 4.0;
 /// Tempo change per Up/Down press: 0.02%, a CDJ's finest step. Holding the key glides.
@@ -105,20 +110,8 @@ const JUMP_PADS: [(&str, f32); 8] = [
     ("8 ›", 8.0),
 ];
 
-/// What a deck's eight pads do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum PadMode {
-    #[default]
-    HotCue,
-    Roll,
-    Jump,
-    /// Fixing the beatgrid by hand.
-    Grid,
-    /// Pads 1–4 mute and unmute the stems; 5–8 play one alone.
-    Stems,
-    /// The shared sampler bank.
-    Sampler,
-}
+/// What a deck's eight pads do (shared with MIDI learn, so learned pads follow it).
+pub use dj_control::PadMode;
 
 /// A deck's pad mode, and whether the next hot cue pad press deletes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -138,8 +131,9 @@ struct DeckInfo {
     transients: Vec<Transient>,
     /// The file, as the library knows it.
     path: Option<PathBuf>,
-    /// The key from the offline analyzer's sidecar, which beats the app's own.
-    sidecar_key: Option<MusicalKey>,
+    /// The key from the library: a sidecar's (which beats the app's own), or the
+    /// app's from an earlier analysis when it wasn't looked for on loading.
+    stored_key: Option<MusicalKey>,
     /// Hot cues as last saved (or restored), to spot changes worth saving.
     saved_cues: [HotCue; HOT_CUES],
     /// The engine has the restored cues; until then its (empty) cues aren't saved.
@@ -153,10 +147,18 @@ struct DeckInfo {
     copies: Vec<i64>,
     /// Seconds it has been heard (playing with its fader up), to count it as played.
     heard: f64,
+    /// When it was first heard in the running recording (seconds into it).
+    on_air_at: Option<f64>,
+    /// It is in the recording's tracklist.
+    listed: bool,
 }
 
 /// A track counts as played (marked, and added to History) after this much listening.
 const PLAYED_SECONDS: f64 = 30.0;
+/// A restart within this long of the last track played carries on the same session.
+const SESSION_RESUME_SECONDS: i64 = 30 * 60;
+/// Earlier sessions listed in the browser.
+const SESSIONS_SHOWN: usize = 6;
 
 /// Auto-loop length in beats; 4 to start with.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -220,6 +222,8 @@ pub struct Frontend {
     zoom_seconds: f64,
     /// Decks to start as soon as their first track is loaded (`--play`).
     play_on_load: [bool; 2],
+    /// The analyses each deck's last load asked for.
+    load_parts: [AnalysisParts; 2],
     /// A message for the user (e.g. why a load failed) and when it was posted.
     notice: Option<(String, Instant)>,
     /// Clickable areas from the last frame.
@@ -264,6 +268,8 @@ pub struct Frontend {
     last_row_click: Option<(usize, Instant)>,
     /// A crate or playlist whose name is being typed: its id and the text so far.
     naming: Option<(i64, String)>,
+    /// The browser's right-click menu, while open.
+    menu: Option<ContextMenu>,
     /// DELETE was pressed once on the crate or playlist being viewed.
     delete_armed: bool,
     /// Where the pointer is, for drag feedback.
@@ -272,6 +278,9 @@ pub struct Frontend {
     last_xruns: u64,
     recorder: Option<Recorder>,
     control_requests: Option<mpsc::Sender<ControlRequest>>,
+    /// Each deck's pad mode and whether the UI takes pad presses, as last told to the
+    /// control thread.
+    pads_told: [Option<(PadMode, bool)>; 2],
     midi: Option<Midi>,
     learning: Option<Learning>,
     /// The deck panels and waveform lanes, where a dragged track can be dropped.
@@ -285,6 +294,10 @@ pub struct Frontend {
     last_theme_check: Instant,
     /// The audio thread was found not to be real-time and the user has been told.
     told_not_realtime: bool,
+    /// This session's id in the play history: when it started (Unix seconds).
+    session: i64,
+    /// What has been played in the running recording.
+    tracklist: Option<Tracklist>,
 }
 
 impl Frontend {
@@ -314,6 +327,7 @@ impl Frontend {
             cue_held: None,
             zoom_seconds: DEFAULT_ZOOM_SECONDS,
             play_on_load,
+            load_parts: [AnalysisParts::ALL; 2],
             notice: None,
             hits: Vec::new(),
             scale: 1.0,
@@ -340,12 +354,14 @@ impl Frontend {
             meters: [0.0; 3],
             last_row_click: None,
             naming: None,
+            menu: None,
             delete_armed: false,
             pointer: (0.0, 0.0),
             last_stats_log: Instant::now(),
             last_xruns: 0,
             recorder,
             control_requests,
+            pads_told: [None; 2],
             midi: None,
             learning: None,
             drop_zones: [[Area::new(0.0, 0.0, 0.0, 0.0); 2]; 2],
@@ -354,8 +370,11 @@ impl Frontend {
             theme_problem: None,
             last_theme_check: Instant::now(),
             told_not_realtime: false,
+            session: unix_now(),
+            tracklist: None,
         };
         frontend.reload_browser();
+        frontend.start_session();
         frontend.restore_sampler();
         frontend.apply_theme();
         frontend
@@ -450,6 +469,8 @@ impl Frontend {
                 self.send(Command::Master(MasterControl::SplitCue(on)));
             }
             UiAction::NewCollection(kind) => self.new_collection(kind),
+            UiAction::SaveHistory => self.save_history(),
+            UiAction::DeleteSession => self.delete_session(),
             UiAction::LoopSize(deck, factor) => {
                 let d = *self.engine.snapshot().deck(deck);
                 let beats = &mut self.decks[deck.index()].loop_beats;
@@ -501,6 +522,241 @@ impl Frontend {
                 });
             }
         }
+    }
+
+    /// Right click: on a browser row, open the menu for that track.
+    fn secondary_down(&mut self, x: f32, y: f32) {
+        self.menu = None;
+        if self.settings_open.is_some() || self.learning.is_some() || self.show_help {
+            return;
+        }
+        let row = self
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.area.contains(x, y))
+            .and_then(|h| match h.control {
+                Control::BrowserRow(row) | Control::Rating(row, _) => Some(row),
+                _ => None,
+            });
+        let Some(row) = row else {
+            return;
+        };
+        self.finish_naming();
+        self.browser_focus = true;
+        self.browser.search_focused = false;
+        self.browser.select_row(row);
+        let Some(track) = self.browser.selected_id() else {
+            return;
+        };
+        let member_of = match &self.library {
+            Some(library) => self
+                .browser
+                .collections
+                .iter()
+                .filter(|c| {
+                    library
+                        .collection_tracks(c.id)
+                        .is_ok_and(|tracks| tracks.contains(&track))
+                })
+                .map(|c| c.id)
+                .collect(),
+            None => Vec::new(),
+        };
+        self.menu = Some(ContextMenu {
+            track,
+            at: (x, y),
+            sub: None,
+            member_of,
+            hover: None,
+        });
+    }
+
+    /// A click while the menu is open: on a line, do it; anywhere else, close it.
+    fn menu_click(&mut self, x: f32, y: f32) {
+        let control = self
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.area.contains(x, y))
+            .map(|h| h.control);
+        match control {
+            Some(Control::Menu(MenuItem::AddTo(kind))) => {
+                if let Some(menu) = &mut self.menu {
+                    menu.sub = Some(kind);
+                }
+            }
+            Some(Control::Menu(item)) => {
+                if let Some(menu) = self.menu.take() {
+                    self.menu_pick(menu.track, item);
+                }
+            }
+            Some(Control::MenuBackground) => {}
+            _ => self.menu = None,
+        }
+    }
+
+    fn menu_pick(&mut self, track: i64, item: MenuItem) {
+        let Some(path) = self
+            .browser
+            .rows()
+            .find(|t| t.id == track)
+            .map(|t| t.path.clone())
+        else {
+            return;
+        };
+        match item {
+            MenuItem::Load(deck) => self.load_to(deck, path),
+            MenuItem::AddTo(_) => {}
+            MenuItem::Into(index) => self.add_to_collection(index, track),
+            MenuItem::NewInto(kind) => {
+                self.new_collection(kind);
+                let created = self.naming.as_ref().map(|(id, _)| *id);
+                let index =
+                    created.and_then(|id| self.browser.collections.iter().position(|c| c.id == id));
+                if let Some(index) = index {
+                    self.add_to_collection(index, track);
+                    self.notify("Added to the new one: type its name, then Enter".to_string());
+                }
+            }
+            MenuItem::Remove => {
+                let Some(id) = self.browser.filter.collection_id() else {
+                    return;
+                };
+                if let Some(library) = &mut self.library {
+                    match library.remove_from_collection(id, track) {
+                        Ok(()) => self.notify(format!("Removed {}", file_name(&path))),
+                        Err(err) => tracing::error!("removing: {err}"),
+                    }
+                }
+                self.reload_browser();
+            }
+            MenuItem::Analyse => self.analyse(vec![path], true),
+            MenuItem::AnalyseList => {
+                let paths = self.browser.rows().map(|t| t.path.clone()).collect();
+                self.analyse(paths, false);
+            }
+            MenuItem::ShowFolder => show_in_folder(&path),
+        }
+    }
+
+    /// Queue tracks for analysis in the background.
+    fn analyse(&mut self, paths: Vec<PathBuf>, force: bool) {
+        let a = &self.settings.analysis;
+        if !(a.grid || a.key || a.stems) {
+            self.notify("Every analysis is off in Settings (ANALYSIS).".to_string());
+            return;
+        }
+        let Some(worker) = &self.worker else {
+            self.notify("No library, so tracks can't be analysed in the background.".into());
+            return;
+        };
+        let count = paths.len();
+        let what = match count {
+            1 => file_name(&paths[0]),
+            n => format!("{n} tracks"),
+        };
+        worker.analyse(paths, force);
+        let playing = DeckId::ALL
+            .iter()
+            .any(|&deck| self.engine.snapshot().deck(deck).transport.is_moving());
+        self.notify(match playing {
+            true => format!("{what} will be analysed once the decks stop"),
+            false => format!("Analysing {what} in the background"),
+        });
+    }
+
+    /// The menu's lines, and its open submenu's.
+    fn menu_entries(&self, menu: &ContextMenu, state: &EngineSnapshot) -> (Vec<Entry>, Vec<Entry>) {
+        let mut entries = Vec::new();
+        for deck in DeckId::ALL {
+            let playing = state.deck(deck).transport.is_moving();
+            entries.push(
+                Entry::new(MenuItem::Load(deck), format!("Load on deck {deck:?}"))
+                    .detail(match playing {
+                        true => "playing",
+                        false => "",
+                    })
+                    .enabled(!playing),
+            );
+        }
+        entries.push(Entry::separator());
+        let library = self.library.is_some();
+        entries.push(
+            Entry::new(MenuItem::AddTo(CollectionKind::Playlist), "Add to playlist")
+                .enabled(library),
+        );
+        entries.push(
+            Entry::new(MenuItem::AddTo(CollectionKind::Crate), "Add to crate").enabled(library),
+        );
+        let viewed = self
+            .browser
+            .filter
+            .collection_id()
+            .and_then(|id| self.browser.collections.iter().find(|c| c.id == id));
+        if let Some(collection) = viewed {
+            entries.push(Entry::new(
+                MenuItem::Remove,
+                format!("Remove from {}", collection.name),
+            ));
+        }
+        entries.push(Entry::separator());
+        let a = &self.settings.analysis;
+        let wanted: Vec<&str> = [(a.grid, "BPM"), (a.key, "key"), (a.stems, "stems")]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect();
+        let analysed = self
+            .browser
+            .rows()
+            .find(|t| t.id == menu.track)
+            .is_some_and(|t| t.analysis_source.is_some());
+        let label = match analysed {
+            true => "Analyse again",
+            false => "Analyse",
+        };
+        let detail = match wanted.is_empty() {
+            true => "all off in Settings".to_string(),
+            false => wanted.join(" · "),
+        };
+        let can = self.worker.is_some() && !wanted.is_empty();
+        entries.push(
+            Entry::new(MenuItem::Analyse, label)
+                .detail(detail)
+                .enabled(can),
+        );
+        let count = self.browser.len();
+        entries.push(
+            Entry::new(MenuItem::AnalyseList, "Analyse this whole list")
+                .detail(format!("{count}"))
+                .enabled(can && count > 1),
+        );
+        entries.push(Entry::separator());
+        entries.push(Entry::new(MenuItem::ShowFolder, "Show in folder"));
+
+        let mut sub = Vec::new();
+        if let Some(kind) = menu.sub {
+            for (index, c) in self.browser.collections.iter().enumerate() {
+                if c.kind == kind {
+                    sub.push(
+                        Entry::new(MenuItem::Into(index), c.name.clone())
+                            .detail(format!("{}", c.count))
+                            .checked(menu.member_of.contains(&c.id)),
+                    );
+                }
+            }
+            if !sub.is_empty() {
+                sub.push(Entry::separator());
+            }
+            sub.push(Entry::new(
+                MenuItem::NewInto(kind),
+                match kind {
+                    CollectionKind::Playlist => "New playlist…",
+                    CollectionKind::Crate => "New crate…",
+                },
+            ));
+        }
+        (entries, sub)
     }
 
     fn pointer_down(&mut self, x: f32, y: f32) {
@@ -561,7 +817,15 @@ impl Frontend {
                 });
             }
             Control::SearchBox => self.browser.search_focused = true,
-            Control::BrowserList | Control::BrowserArea => {}
+            Control::Rating(row, stars) => {
+                self.browser.select_row(row);
+                self.rate(row, stars);
+            }
+            Control::BrowserList
+            | Control::BrowserArea
+            | Control::Pad(..)
+            | Control::Menu(_)
+            | Control::MenuBackground => {}
             Control::BrowserSort(column) => self.browser.sort_by(column),
             Control::BrowserSource(index) => {
                 let filter = match index {
@@ -578,10 +842,15 @@ impl Frontend {
             Control::BrowserView(view) => {
                 self.finish_naming();
                 self.delete_armed = false;
-                self.browser.set_filter(match view {
-                    SideView::Matching => Filter::Matching,
-                    SideView::History => Filter::History,
-                });
+                match view {
+                    SideView::Matching => self.browser.set_filter(Filter::Matching),
+                    SideView::History => self.browser.set_filter(Filter::History),
+                    SideView::Session(i) => {
+                        if let Some(start) = self.browser.sessions.get(i).map(|s| s.start) {
+                            self.show_session(start);
+                        }
+                    }
+                }
             }
             Control::Collection(index) => {
                 if let Some(collection) = self.browser.collections.get(index).cloned() {
@@ -617,10 +886,16 @@ impl Frontend {
                 }
             }
             Control::Waveform(deck, frames_per_pixel) => {
+                let vertical = self.settings.display_mode == DisplayMode::Vertical;
                 self.grab = Some(Grab::Waveform {
                     deck,
                     frames_per_pixel,
-                    last_x: x,
+                    last_x: if vertical {
+                        y
+                    } else {
+                        x
+                    },
+                    vertical,
                     moved: false,
                 });
             }
@@ -629,6 +904,14 @@ impl Frontend {
 
     /// Mouse wheel: over a scrolling waveform, zoom (up zooms in).
     fn scroll(&mut self, x: f32, y: f32, lines: f32) {
+        if let Some(row) = self.settings_open {
+            let by = -lines.signum() as i32;
+            self.settings_open = Some(row.moved(by));
+            return;
+        }
+        if self.menu.is_some() {
+            return;
+        }
         let over_list = self
             .hits
             .iter()
@@ -649,6 +932,28 @@ impl Frontend {
 
     fn pointer_move(&mut self, x: f32, y: f32) {
         self.pointer = (x, y);
+        if self.menu.is_some() {
+            let hover = self
+                .hits
+                .iter()
+                .rev()
+                .find(|h| h.area.contains(x, y))
+                .and_then(|h| match h.control {
+                    Control::Menu(item) => Some(item),
+                    _ => None,
+                });
+            if let Some(menu) = &mut self.menu {
+                menu.hover = hover;
+                match hover {
+                    Some(MenuItem::AddTo(kind)) => menu.sub = Some(kind),
+                    // Moving onto another line of the main menu closes the submenu.
+                    Some(MenuItem::Load(_) | MenuItem::Remove | MenuItem::Analyse)
+                    | Some(MenuItem::AnalyseList | MenuItem::ShowFolder) => menu.sub = None,
+                    _ => {}
+                }
+            }
+            return;
+        }
         match self.grab {
             Some(Grab::Row {
                 track,
@@ -672,9 +977,15 @@ impl Frontend {
                 deck,
                 frames_per_pixel,
                 last_x,
+                vertical,
                 moved,
             }) => {
-                let dx = x - last_x;
+                // Vertical lanes scroll down as they play: dragging down is forward,
+                // like dragging left on a horizontal one.
+                let (along, dx) = match vertical {
+                    true => (y, last_x - y),
+                    false => (x, x - last_x),
+                };
                 if dx == 0.0 {
                     return;
                 }
@@ -690,7 +1001,8 @@ impl Frontend {
                 self.grab = Some(Grab::Waveform {
                     deck,
                     frames_per_pixel,
-                    last_x: x,
+                    last_x: along,
+                    vertical,
                     moved: true,
                 });
             }
@@ -698,27 +1010,61 @@ impl Frontend {
         }
     }
 
-    fn pointer_up(&mut self) {
-        match self.grab {
-            Some(Grab::Button {
-                action: UiAction::Cue(deck),
-                ..
-            }) => {
+    /// Let go of a button: the ones that act while held stop.
+    fn release(&mut self, action: UiAction) {
+        match action {
+            UiAction::Cue(deck) => {
                 self.cue_held = None;
                 self.send(Command::deck(deck, DeckAction::CueRelease));
             }
-            Some(Grab::Button {
-                action: UiAction::HotCue(deck, slot),
-                ..
-            }) => self.send(Command::deck(deck, DeckAction::HotCueRelease(slot))),
-            Some(Grab::Button {
-                action: UiAction::Roll(deck, _),
-                ..
-            }) => self.send(Command::deck(deck, DeckAction::RollRelease)),
-            Some(Grab::Button {
-                action: UiAction::SamplerPad(_, slot),
-                ..
-            }) => self.send(Command::Sampler(SamplerControl::Release(slot))),
+            UiAction::HotCue(deck, slot) => {
+                self.send(Command::deck(deck, DeckAction::HotCueRelease(slot)))
+            }
+            UiAction::Roll(deck, _) => self.send(Command::deck(deck, DeckAction::RollRelease)),
+            UiAction::SamplerPad(_, slot) => {
+                self.send(Command::Sampler(SamplerControl::Release(slot)))
+            }
+            _ => {}
+        }
+    }
+
+    /// What deck `deck`'s pad `pad` does in its current mode, as drawn.
+    fn pad_action(&self, deck: DeckId, pad: usize) -> UiAction {
+        let pad = pad % 8;
+        match self.decks[deck.index()].pads.mode {
+            PadMode::HotCue => UiAction::HotCue(deck, pad),
+            PadMode::Roll => UiAction::Roll(deck, ROLL_PADS[pad].1),
+            PadMode::Jump => UiAction::Deck(
+                deck,
+                DeckAction::BeatJump {
+                    beats: JUMP_PADS[pad].1,
+                },
+            ),
+            PadMode::Grid => UiAction::Grid(deck, deck_view::GRID_PADS[pad].1),
+            PadMode::Stems => stem_pad(deck, pad),
+            PadMode::Sampler => UiAction::SamplerPad(deck, pad),
+        }
+    }
+
+    /// Tell the control thread about pad changes on screen, so learned pads follow.
+    fn sync_pads_to_controller(&mut self) {
+        for deck in DeckId::ALL {
+            let pads = self.decks[deck.index()].pads;
+            let now = (pads.mode, pads.delete_armed || pads.mode_armed);
+            if self.pads_told[deck.index()] != Some(now) && self.control_requests.is_some() {
+                self.pads_told[deck.index()] = Some(now);
+                self.control_request(ControlRequest::Pads {
+                    deck,
+                    mode: now.0,
+                    to_ui: now.1,
+                });
+            }
+        }
+    }
+
+    fn pointer_up(&mut self) {
+        match self.grab {
+            Some(Grab::Button { action, .. }) => self.release(action),
             // A track dropped on a crate or playlist goes into it.
             Some(Grab::Row {
                 track,
@@ -927,13 +1273,8 @@ impl Frontend {
             return;
         };
         let path = self.decks[deck.index()].path.clone();
-        let stored = path
-            .as_ref()
-            .and_then(|path| self.library.as_ref()?.track(path).ok().flatten());
-        let sidecar = stored
-            .as_ref()
-            .filter(|t| t.analysis_source == Some(AnalysisSource::Sidecar));
-        let analysed = analysed_grid(analysis, sidecar, rate);
+        let known = path.as_ref().and_then(|p| self.library_grid(p, rate));
+        let analysed = trusted_grid(analysis).or(known);
         // With no grid yet, start from the analysis's estimate, sure or not.
         let current = d.grid.or(analysed).or(analysis.grid.map(|g| g.grid));
         let grid = match (edit, current) {
@@ -1059,6 +1400,7 @@ impl Frontend {
                 self.device_names = list_devices();
             }
             SettingsAction::Close => self.settings_open = None,
+            SettingsAction::Tab(tab) => self.settings_open = Some(tab.first_row()),
             SettingsAction::Select(row) => self.settings_open = Some(row),
             SettingsAction::Step(SettingRow::Midi, _) => self.start_learning(),
             SettingsAction::Step(row, by) => {
@@ -1077,7 +1419,14 @@ impl Frontend {
         match key {
             Key::Escape => self.settings_open = None,
             Key::Up => self.settings_open = Some(row.moved(-1)),
-            Key::Down | Key::Tab => self.settings_open = Some(row.moved(1)),
+            Key::Down => self.settings_open = Some(row.moved(1)),
+            Key::Tab | Key::PageDown => self.settings_open = Some(row.tab().moved(1).first_row()),
+            Key::PageUp => self.settings_open = Some(row.tab().moved(-1).first_row()),
+            Key::Char(c @ '1'..='9') => {
+                if let Some(tab) = SettingsTab::ALL.get(c as usize - '1' as usize) {
+                    self.settings_open = Some(tab.first_row());
+                }
+            }
             Key::Left => self.step_setting(row, -1),
             Key::Right | Key::Enter | Key::Space => self.step_setting(row, 1),
             _ => {}
@@ -1157,6 +1506,33 @@ impl Frontend {
                 let styles = [WaveformStyle::Spectrum, WaveformStyle::ThreeBand];
                 let style = step(&styles, &s.waveform, by);
                 self.change_settings(|s| s.waveform = style);
+            }
+            SettingRow::LoopStartsPlay => {
+                let on = !s.loop_starts_play;
+                self.change_settings(|s| s.loop_starts_play = on);
+                self.send(Command::SetLoopStartsPlay(on));
+            }
+            SettingRow::Layout => {
+                let mode = step(&DisplayMode::ALL, &s.display_mode, by);
+                self.change_settings(|s| s.display_mode = mode);
+            }
+            SettingRow::AnalyseAuto
+            | SettingRow::AnalyseGrid
+            | SettingRow::AnalyseKey
+            | SettingRow::AnalyseStems => {
+                fn field(row: SettingRow, s: &mut Settings) -> &mut bool {
+                    match row {
+                        SettingRow::AnalyseAuto => &mut s.analysis.auto,
+                        SettingRow::AnalyseGrid => &mut s.analysis.grid,
+                        SettingRow::AnalyseKey => &mut s.analysis.key,
+                        _ => &mut s.analysis.stems,
+                    }
+                }
+                let on = !*field(row, &mut self.settings);
+                self.change_settings(|s| *field(row, s) = on);
+                if let Some(worker) = &self.worker {
+                    worker.set_settings(self.settings.analysis.clone());
+                }
             }
         }
     }
@@ -1310,27 +1686,91 @@ impl Frontend {
                         Some(midi) => (
                             midi.name.clone(),
                             match (midi.built_in, midi.learned) {
-                                (true, 0) => {
-                                    "Built-in mapping. Click to learn more controls".to_string()
-                                }
+                                (true, 0) => "Built-in mapping".to_string(),
                                 (true, n) => {
-                                    format!("Built-in mapping + {n} learned. Click to learn")
+                                    format!("Built-in mapping, plus {n} learned controls")
                                 }
                                 (false, 0) => {
-                                    "No mapping yet. Click to teach it with MIDI learn".to_string()
+                                    "No mapping yet: teach it its controls with MIDI learn"
+                                        .to_string()
                                 }
-                                (false, n) => format!("{n} learned controls. Click to learn more"),
+                                (false, n) => format!("{n} learned controls"),
                             },
                         ),
                         None => (
                             "None connected".to_string(),
                             match self.control_requests {
-                                Some(_) => "Plug one in; click to open MIDI learn",
+                                Some(_) => "Plug one in: it connects within a couple of seconds",
                                 None => "MIDI is off (--no-midi)",
                             }
                             .to_string(),
                         ),
                     },
+                    SettingRow::LoopStartsPlay => (
+                        on_off(s.loop_starts_play),
+                        match s.loop_starts_play {
+                            true => "A loop started on a stopped deck plays it (Rekordbox style)",
+                            false => "A loop started on a stopped deck waits for PLAY",
+                        }
+                        .to_string(),
+                    ),
+                    SettingRow::Layout => (
+                        match s.display_mode {
+                            DisplayMode::Classic => "Classic",
+                            DisplayMode::Vertical => "Vertical waveforms",
+                            DisplayMode::Browse => "Browse",
+                        }
+                        .to_string(),
+                        match s.display_mode {
+                            DisplayMode::Classic => {
+                                "Waveforms across the top, decks and mixer below"
+                            }
+                            DisplayMode::Vertical => "Waveforms side by side, running downwards",
+                            DisplayMode::Browse => {
+                                "Slim waveforms and a tall library, for preparing sets"
+                            }
+                        }
+                        .to_string(),
+                    ),
+                    SettingRow::AnalyseAuto => (
+                        match s.analysis.auto {
+                            true => "The whole library",
+                            false => "Only tracks I pick",
+                        }
+                        .to_string(),
+                        match s.analysis.auto {
+                            true => "Everything, in the background (paused while a deck plays)",
+                            false => {
+                                "Right-click a track > Analyse; loading a track analyses it too"
+                            }
+                        }
+                        .to_string(),
+                    ),
+                    SettingRow::AnalyseGrid => (
+                        on_off(s.analysis.grid),
+                        "Tempo and beatgrid, for sync, quantize and loops (a few s a track)"
+                            .to_string(),
+                    ),
+                    SettingRow::AnalyseKey => (
+                        on_off(s.analysis.key),
+                        "Musical key, for harmonic mixing (a few s a track)".to_string(),
+                    ),
+                    SettingRow::AnalyseStems => {
+                        let found = find_analyzer(s.analysis.analyzer.as_deref());
+                        let detail = match (&found, s.analysis.stems) {
+                            (Some(path), _) => format!(
+                                "Minutes a track, with the offline analyzer ({})",
+                                tilde(path)
+                            ),
+                            (None, on) => {
+                                warn = on;
+                                "Needs the offline analyzer (tools/analyze): not found; \
+                                 see analyzer in settings.toml"
+                                    .to_string()
+                            }
+                        };
+                        (on_off(s.analysis.stems), detail)
+                    }
                     SettingRow::Waveform => (
                         match s.waveform {
                             WaveformStyle::Spectrum => "Spectrum",
@@ -1350,6 +1790,7 @@ impl Frontend {
                 };
                 RowView {
                     row,
+                    on: row.is_switch() && value == on_off(true),
                     value,
                     detail,
                     warn,
@@ -1468,13 +1909,20 @@ impl Frontend {
         {
             return false;
         }
-        let target = learn_target(hit.control);
+        // A pad learns as the pad (following the pad mode), not its current action.
+        let pad = self
+            .hits
+            .iter()
+            .find(|h| matches!(h.control, Control::Pad(..)) && h.area.contains(x, y))
+            .copied();
+        let picked = pad.unwrap_or(hit);
+        let (target, area) = (learn_target(picked.control), picked.area);
         let Some(learning) = &mut self.learning else {
             return false;
         };
         match target {
             Some(target) => {
-                learning.waiting = Some((target, hit.area));
+                learning.waiting = Some((target, area));
                 learning.status = format!("Learning {target}…");
                 self.control_request(ControlRequest::Learn(target));
             }
@@ -1580,30 +2028,71 @@ impl Frontend {
     }
 
     fn poll_recorder(&mut self) {
-        let mut messages = Vec::new();
+        let mut events = Vec::new();
         if let Some(recorder) = &mut self.recorder {
             while let Some(event) = recorder.try_event() {
-                messages.push(recording_message(&event));
+                events.push(event);
             }
         }
-        for message in messages {
+        for event in events {
+            let mut message = recording_message(&event);
+            match &event {
+                RecordEvent::Started { path } => {
+                    // Tracks start counting from when they are next heard.
+                    for info in &mut self.decks {
+                        info.on_air_at = None;
+                        info.listed = false;
+                    }
+                    self.tracklist = Some(Tracklist::new(path));
+                }
+                RecordEvent::Stopped { .. } | RecordEvent::Failed { .. } => {
+                    if let Some(list) = self.tracklist.take().filter(|l| l.len() > 0) {
+                        message.push_str(&format!(
+                            ", with a tracklist of {} tracks ({})",
+                            list.len(),
+                            file_name(&list.text_path())
+                        ));
+                    }
+                }
+                RecordEvent::Recovered { .. } => {}
+            }
             self.notify(message);
         }
     }
 
     fn poll_library(&mut self) {
+        let mut notices = Vec::new();
+        let mut stems_ready = Vec::new();
         if let Some(worker) = &self.worker {
             while let Some(event) = worker.try_event() {
                 match event {
                     WorkerEvent::Changed => self.browser_dirty = true,
                     WorkerEvent::Sources(sources) => self.browser.sources = sources,
                     WorkerEvent::Status(status) => self.browser.status = status,
+                    WorkerEvent::Problem(problem) => notices.push(problem),
+                    WorkerEvent::StemsReady(path) => stems_ready.push(path),
                 }
+            }
+        }
+        for problem in notices {
+            self.notify(problem);
+        }
+        for path in stems_ready {
+            // A deck holding the track now can use them once it is loaded again.
+            let on_deck = DeckId::ALL
+                .into_iter()
+                .find(|deck| self.decks[deck.index()].path.as_ref() == Some(&path));
+            if let Some(deck) = on_deck {
+                self.notify(format!(
+                    "Stems are ready for {}: load it onto deck {deck:?} again to use them",
+                    file_name(&path)
+                ));
             }
         }
         if self.browser_dirty && self.last_browser_reload.elapsed() >= BROWSER_RELOAD {
             self.reload_browser();
         }
+        self.sync_pads_to_controller();
         while let Ok(event) = self.controller_events.try_recv() {
             match event {
                 UiEvent::Browse(steps) => {
@@ -1633,6 +2122,28 @@ impl Frontend {
                         self.notify(format!("MIDI controller disconnected: {}", midi.name));
                     }
                 }
+                UiEvent::Learned {
+                    input,
+                    target: target @ Target::Deck(_, DeckTarget::JogTouch),
+                } => {
+                    // Still waiting for the platter to turn.
+                    if let Some(learning) = &mut self.learning {
+                        learning.status =
+                            format!("Learned: {input} → {target}. Now turn the platter.");
+                    }
+                }
+                UiEvent::Learned {
+                    input,
+                    target: target @ Target::Deck(_, DeckTarget::Jog),
+                } => {
+                    // Still listening, for the platter's other way of turning.
+                    if let Some(learning) = &mut self.learning {
+                        learning.status = format!(
+                            "Learned: {input} → {target}. Turn it by the top and by the side, \
+                             then pick the next one."
+                        );
+                    }
+                }
                 UiEvent::Learned { input, target } => {
                     if let Some(learning) = &mut self.learning {
                         learning.waiting = None;
@@ -1640,13 +2151,23 @@ impl Frontend {
                             format!("Learned: {input} → {target}. Pick the next one.");
                     }
                 }
+                UiEvent::Pad {
+                    deck,
+                    pad,
+                    pressed,
+                } => {
+                    let action = self.pad_action(deck, pad);
+                    match pressed {
+                        true => self.press(action),
+                        false => self.release(action),
+                    }
+                }
+                UiEvent::PadMode(deck, mode) => self.press(UiAction::PadMode(deck, mode)),
                 UiEvent::LearnRefused { input, target } => {
                     if let Some(learning) = &mut self.learning {
                         let need = match target {
-                            Target::Deck(_, DeckTarget::Jog)
-                            | Target::Global(GlobalTarget::Browse) => {
-                                "an endless knob or jog wheel"
-                            }
+                            Target::Deck(_, DeckTarget::Jog) => "a jog wheel or endless knob",
+                            Target::Global(GlobalTarget::Browse) => "an endless knob",
                             _ => "a knob or fader",
                         };
                         learning.status =
@@ -1780,15 +2301,25 @@ impl Frontend {
         let dt = self.last_frame.elapsed().as_secs_f64().min(0.5);
         self.last_frame = Instant::now();
         let ids = DeckId::ALL.map(|deck| self.deck_library_id(deck));
+        let recorded = self.recording_state();
         for deck in DeckId::ALL {
             let audible = state.deck(deck).transport == Transport::Playing
                 && state.channel(deck).fader > 0.05;
             let info = &mut self.decks[deck.index()];
             if audible {
                 info.heard += dt;
+                if let (Some(at), None) = (recorded, info.on_air_at) {
+                    info.on_air_at = Some(at);
+                }
             }
-            if let (true, Some(id)) = (info.heard >= PLAYED_SECONDS, ids[deck.index()]) {
-                self.browser.mark_played(id);
+            let played = info.heard >= PLAYED_SECONDS;
+            if let (true, Some(id)) = (played, ids[deck.index()]) {
+                if self.browser.mark_played(id) {
+                    self.save_play(id);
+                }
+            }
+            if played && !self.decks[deck.index()].listed {
+                self.list_in_recording(deck);
             }
         }
         let reference = self.lead_deck(state).map(|deck| {
@@ -1812,6 +2343,150 @@ impl Frontend {
             }
         });
         self.browser.set_matching(reference);
+    }
+
+    /// Add a played track to the play history.
+    fn save_play(&mut self, id: i64) {
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        if let Err(err) = library.record_play(id, self.session, unix_now()) {
+            tracing::warn!("saving the play history: {err}");
+        }
+    }
+
+    /// Carry on the last session if it was only just going (the app was restarted
+    /// mid-set); then list the earlier ones.
+    fn start_session(&mut self) {
+        let Some(library) = &self.library else {
+            return;
+        };
+        let now = unix_now();
+        let latest = library.sessions(1).ok().and_then(|s| s.into_iter().next());
+        if let Some(last) = latest.filter(|s| now - s.last_played < SESSION_RESUME_SECONDS) {
+            let history = library.session_tracks(last.start).unwrap_or_default();
+            tracing::info!(
+                "carrying on the session from {} ({} tracks played)",
+                session_name(last.start),
+                history.len()
+            );
+            self.session = last.start;
+            self.browser.set_history(history);
+        }
+        self.reload_sessions();
+    }
+
+    fn reload_sessions(&mut self) {
+        let Some(library) = &self.library else {
+            return;
+        };
+        match library.sessions(SESSIONS_SHOWN + 1) {
+            Ok(sessions) => {
+                self.browser.sessions = sessions
+                    .into_iter()
+                    .filter(|s| s.start != self.session)
+                    .take(SESSIONS_SHOWN)
+                    .collect();
+            }
+            Err(err) => tracing::warn!("reading the play history: {err}"),
+        }
+    }
+
+    /// Show an earlier session's history.
+    fn show_session(&mut self, start: i64) {
+        let order = match &self.library {
+            Some(library) => library.session_tracks(start).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        self.browser.set_filter(Filter::Session { start, order });
+    }
+
+    /// Put the track on `deck` in the running recording's tracklist, from when it was
+    /// first heard.
+    fn list_in_recording(&mut self, deck: DeckId) {
+        let info = &mut self.decks[deck.index()];
+        let (Some(list), Some(at), Some(track)) =
+            (self.tracklist.as_mut(), info.on_air_at, info.track.as_ref())
+        else {
+            return;
+        };
+        info.listed = true;
+        let entry = tracklist::Entry {
+            seconds: at,
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+        };
+        if let Err(err) = list.add(entry) {
+            tracing::warn!(
+                "can't write the tracklist {}: {err}",
+                list.text_path().display()
+            );
+        }
+    }
+
+    /// Stars for the track on browser row `row`: the same stars again clear them.
+    fn rate(&mut self, row: usize, stars: u8) {
+        let Some(track) = self.browser.rows().nth(row) else {
+            return;
+        };
+        let (id, rating) = match track.rating == stars {
+            true => (track.id, 0),
+            false => (track.id, stars),
+        };
+        self.browser.set_rating(id, rating);
+        if let Some(library) = &mut self.library {
+            if let Err(err) = library.set_rating(id, rating) {
+                tracing::error!("saving a rating: {err}");
+            }
+        }
+    }
+
+    /// Save the history being viewed as a playlist.
+    fn save_history(&mut self) {
+        let (order, name) = match &self.browser.filter {
+            Filter::History => (self.browser.history.clone(), session_name(self.session)),
+            Filter::Session { start, order } => (order.clone(), session_name(*start)),
+            _ => return,
+        };
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        let name = format!("Set {name}");
+        let saved = library
+            .create_collection(&name, CollectionKind::Playlist, unix_now())
+            .and_then(|id| {
+                for &track in &order {
+                    library.add_to_collection(id, track)?;
+                }
+                Ok(())
+            });
+        match saved {
+            Ok(()) => self.notify(format!(
+                "Saved {} tracks as the playlist {name}",
+                order.len()
+            )),
+            Err(err) => tracing::error!("saving the history as a playlist: {err}"),
+        }
+        self.reload_browser();
+    }
+
+    /// Press twice to forget the earlier session being viewed.
+    fn delete_session(&mut self) {
+        let Filter::Session { start, .. } = self.browser.filter else {
+            return;
+        };
+        if !std::mem::take(&mut self.delete_armed) {
+            self.delete_armed = true;
+            return;
+        }
+        if let Some(library) = &mut self.library {
+            if let Err(err) = library.delete_session(start) {
+                tracing::error!("deleting a session: {err}");
+            }
+        }
+        self.browser.set_filter(Filter::History);
+        self.reload_sessions();
+        self.reload_browser();
     }
 
     fn add_to_collection(&mut self, index: usize, track: i64) {
@@ -1878,7 +2553,6 @@ impl Frontend {
         self.reload_browser();
     }
 
-    /// Keys while the browser shows. Returns true if the key was used.
     /// Show the previous or next view in the sidebar's order.
     fn step_view(&mut self, by: i32) {
         let mut views = vec![Filter::All];
@@ -1895,28 +2569,35 @@ impl Frontend {
         // In sidebar order: crates, then playlists.
         let mut collections = self.browser.collections.clone();
         collections.sort_by_key(|c| c.kind == CollectionKind::Playlist);
-        // Crates and playlists by id: their track lists are loaded when opened.
-        let total = views.len() + collections.len();
-        let at = match (current, collection) {
-            (Some(i), _) => i as i32,
-            (None, Some(id)) => {
+        // Crates and playlists by id, then earlier sets: their track lists are loaded
+        // when opened.
+        let sessions: Vec<i64> = self.browser.sessions.iter().map(|s| s.start).collect();
+        let total = views.len() + collections.len() + sessions.len();
+        let session = match self.browser.filter {
+            Filter::Session { start, .. } => sessions.iter().position(|&s| s == start),
+            _ => None,
+        };
+        let at = match (current, collection, session) {
+            (Some(i), _, _) => i as i32,
+            (None, Some(id), _) => {
                 (views.len() + collections.iter().position(|c| c.id == id).unwrap_or(0)) as i32
             }
-            (None, None) => 0,
+            (None, None, Some(i)) => (views.len() + collections.len() + i) as i32,
+            (None, None, None) => 0,
         };
         let next = (at + by).rem_euclid(total as i32) as usize;
         self.finish_naming();
         self.delete_armed = false;
-        match views.get(next) {
-            Some(view) => self.browser.set_filter(view.clone()),
-            None => {
-                if let Some(c) = collections.get(next - views.len()) {
-                    self.show_collection(c.id, c.kind);
-                }
-            }
+        if let Some(view) = views.get(next) {
+            self.browser.set_filter(view.clone());
+        } else if let Some(c) = collections.get(next - views.len()) {
+            self.show_collection(c.id, c.kind);
+        } else if let Some(&start) = sessions.get(next - views.len() - collections.len()) {
+            self.show_session(start);
         }
     }
 
+    /// Keys while the browser shows. Returns true if the key was used.
     fn browser_key(&mut self, key: Key, repeat: bool) -> bool {
         if self.naming.is_some() {
             match key {
@@ -1977,7 +2658,41 @@ impl Frontend {
         }
         tracing::info!("deck {deck:?}: loading {}", path.display());
         self.notify(format!("Loading {name} onto deck {deck:?}"));
-        self.loader.load(deck, path);
+        let parts = self.load_parts(&path);
+        self.load_parts[deck.index()] = parts;
+        self.loader.load_with(deck, path, parts);
+    }
+
+    /// The analyses to run on a track being loaded: those the settings ask for, less
+    /// what the library knows already (a track analysed before isn't analysed again;
+    /// only its waveform is drawn).
+    fn load_parts(&self, path: &std::path::Path) -> AnalysisParts {
+        let wanted = self.settings.analysis.parts();
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let Some(library) = &self.library else {
+            return wanted;
+        };
+        let Ok(Some(track)) = library.track(&path) else {
+            return wanted;
+        };
+        let current = track.analysis_source == Some(AnalysisSource::App)
+            && track.analysis_version >= Some(dj_analysis::ANALYSIS_VERSION);
+        let by_hand = library.user_grid(&path).ok().flatten().is_some();
+        // The app's own grid beats a sidecar's, so only the app's counts as known.
+        let grid_known =
+            by_hand || (current && library.analysed_grid(&path).ok().flatten().is_some());
+        let key_known = track.analysis.key.is_some()
+            && (current || track.analysis_source == Some(AnalysisSource::Sidecar));
+        AnalysisParts {
+            grid: wanted.grid && !grid_known,
+            key: wanted.key && !key_known,
+        }
+    }
+
+    /// The grid the library holds from analysis for `path` (not one set by hand).
+    fn library_grid(&self, path: &std::path::Path, rate: u32) -> Option<BeatGrid> {
+        let (bpm, anchor) = self.library.as_ref()?.analysed_grid(path).ok().flatten()?;
+        Some(BeatGrid::from_bpm(bpm, anchor * rate as f64, rate))
     }
 
     fn poll_loader(&mut self) {
@@ -2007,7 +2722,7 @@ impl Frontend {
                         analysis: None,
                         transients: Vec::new(),
                         path: Some(path),
-                        sidecar_key: None,
+                        stored_key: None,
                         saved_cues: cues,
                         cues_restored: cues.iter().all(|c| !c.is_set()),
                         pads,
@@ -2015,6 +2730,8 @@ impl Frontend {
                         library_id: None,
                         copies: Vec::new(),
                         heard: 0.0,
+                        on_air_at: None,
+                        listed: false,
                     };
                     if std::mem::take(&mut self.play_on_load[deck.index()]) {
                         self.send(Command::deck(deck, DeckAction::PlayPause));
@@ -2026,37 +2743,43 @@ impl Frontend {
                     // The app's grid sits on the attacks, consistently across tracks;
                     // a sidecar's (offline analyzer) is the fallback when the app isn't
                     // sure. A sidecar's key beats the app's.
+                    // What the loader was asked to analyse; the rest the library knows.
+                    let parts = self.load_parts[deck.index()];
                     let rate = self.engine.snapshot().sample_rate;
-                    let stored = self.decks[deck.index()]
-                        .path
+                    let path = self.decks[deck.index()].path.clone();
+                    let stored = path
                         .as_ref()
                         .and_then(|path| self.library.as_ref()?.track(path).ok().flatten());
                     let sidecar = stored
                         .as_ref()
                         .filter(|t| t.analysis_source == Some(AnalysisSource::Sidecar));
                     // A grid set by hand beats both.
-                    let user = self.decks[deck.index()]
-                        .path
+                    let user = path
                         .as_ref()
                         .and_then(|path| self.library.as_ref()?.user_grid(path).ok().flatten());
+                    let known_grid = path.as_ref().and_then(|p| self.library_grid(p, rate));
                     let grid = match user {
                         Some((bpm, anchor)) => {
                             Some(BeatGrid::from_bpm(bpm, anchor * rate as f64, rate))
                         }
-                        None => analysed_grid(&analysis, sidecar, rate),
+                        None => trusted_grid(&analysis).or(known_grid),
                     };
-                    let sidecar_key = sidecar.and_then(track_key);
+                    // A sidecar's key beats the app's; a key not looked for this time
+                    // comes from the library.
+                    let stored_key = match (sidecar, analysis.key) {
+                        (Some(sidecar), _) => track_key(sidecar),
+                        (None, None) => stored.as_ref().and_then(track_key),
+                        (None, Some(_)) => None,
+                    };
                     // Keep the library up to date with what the app found.
-                    if sidecar.is_none() {
-                        if let (Some(library), Some(path)) =
-                            (self.library.as_mut(), &self.decks[deck.index()].path)
-                        {
-                            let result = library.set_analysis(
+                    if sidecar.is_none() && (parts.grid || parts.key) {
+                        if let (Some(library), Some(path)) = (self.library.as_mut(), &path) {
+                            let result = library.set_app_analysis(
                                 path,
                                 &to_library(&analysis),
-                                AnalysisSource::App,
+                                parts.grid,
+                                parts.key,
                                 dj_analysis::ANALYSIS_VERSION,
-                                None,
                             );
                             if let Err(err) = result {
                                 tracing::warn!("saving analysis: {err}");
@@ -2066,7 +2789,7 @@ impl Frontend {
                     }
                     let info = &mut self.decks[deck.index()];
                     if info.track.as_ref().is_some_and(|t| t.id == id) {
-                        info.sidecar_key = sidecar_key;
+                        info.stored_key = stored_key;
                         let auto_cue = analysis.auto_cue(grid);
                         info.transients = dj_analysis::transients::detect(&analysis.waveform);
                         info.analysis = Some(analysis);
@@ -2129,8 +2852,13 @@ impl Delegate for Frontend {
     fn on_input(&mut self, input: Input) -> Flow {
         match input {
             Input::FileDropped(path) => self.load(path),
+            Input::PointerDown { x, y } if self.menu.is_some() => self.menu_click(x, y),
             Input::PointerDown { x, y } => self.pointer_down(x, y),
+            Input::SecondaryDown { x, y } => self.secondary_down(x, y),
             Input::PointerMove { x, y } => self.pointer_move(x, y),
+            Input::KeyDown {
+                key: Key::Escape, ..
+            } if self.menu.is_some() => self.menu = None,
             Input::Text(text) => self.type_text(&text),
             Input::PointerUp { .. } => self.pointer_up(),
             Input::Scroll { x, y, lines } => self.scroll(x, y, lines),
@@ -2279,12 +3007,12 @@ impl Delegate for Frontend {
         for (meter, peak) in self.meters.iter_mut().zip(peaks) {
             *meter = peak.min(1.0).max(*meter - METER_FALL);
         }
-        let layout = Layout::new(size);
+        let layout = Layout::new(size, self.settings.display_mode);
         let mut painter = Painter::new(size.scale, self.pressed_action());
         let style = self.settings.waveform;
 
         // Shared scale for both scrolling waveforms: frames per physical pixel at 1:1.
-        let base_fpp = self.zoom_seconds * state.sample_rate as f64 / layout.width as f64;
+        let base_fpp = self.zoom_seconds * state.sample_rate as f64 / layout.wave_length() as f64;
         let analyses = DeckId::ALL.map(|deck| self.info(deck, state.deck(deck)).1);
 
         // The key each deck sounds in now: without key lock, tempo moves it too.
@@ -2293,7 +3021,7 @@ impl Delegate for Frontend {
             let (info, analysis) = self.info(deck, d);
             info?;
             let key = self.decks[deck.index()]
-                .sidecar_key
+                .stored_key
                 .or_else(|| analysis.and_then(|a| a.key).map(|k| k.key))?;
             let shift = match d.key_lock {
                 true => 0,
@@ -2325,32 +3053,37 @@ impl Delegate for Frontend {
         let look = waves::WaveLook {
             base_fpp,
             style,
-            grid_to: layout.transients.y + layout.transients.height / 2.0,
+            grid_to: match layout.vertical() {
+                true => layout.transients.centre_x(),
+                false => layout.transients.y + layout.transients.height / 2.0,
+            },
         };
         for deck in DeckId::ALL {
             let d = state.deck(deck);
-            painter.scrolling(
-                deck,
-                layout.waveform(deck),
-                d,
-                analyses[deck.index()],
-                &look,
-            );
+            let (area, analysis) = (layout.waveform(deck), analyses[deck.index()]);
+            match layout.vertical() {
+                true => painter.scrolling_vertical(deck, area, d, analysis, &look),
+                false => painter.scrolling(deck, area, d, analysis, &look),
+            }
         }
         let transients = DeckId::ALL.map(|deck| match analyses[deck.index()] {
             Some(_) => self.decks[deck.index()].transients.as_slice(),
             None => &[],
         });
-        painter.transients(
-            layout.transients,
-            [
-                (state.deck(DeckId::A), transients[0]),
-                (state.deck(DeckId::B), transients[1]),
-            ],
-            base_fpp,
-            style,
-        );
-        painter.playhead(layout.waveforms[0], layout.waveforms[1]);
+        let transients = [
+            (state.deck(DeckId::A), transients[0]),
+            (state.deck(DeckId::B), transients[1]),
+        ];
+        match layout.vertical() {
+            true => {
+                painter.transients_vertical(layout.transients, transients, base_fpp, style);
+                painter.playhead_vertical(layout.waveforms[0], layout.waveforms[1]);
+            }
+            false => {
+                painter.transients(layout.transients, transients, base_fpp, style);
+                painter.playhead(layout.waveforms[0], layout.waveforms[1]);
+            }
+        }
 
         for deck in DeckId::ALL {
             let d = state.deck(deck);
@@ -2364,7 +3097,7 @@ impl Delegate for Frontend {
                 }
             });
             let deck_info = &self.decks[deck.index()];
-            painter.deck_panel(DeckView {
+            let view = DeckView {
                 deck,
                 area: layout.deck(deck),
                 d,
@@ -2379,13 +3112,19 @@ impl Delegate for Frontend {
                 style,
                 sampler: &state.sampler,
                 sample_names: &self.sample_names,
+            };
+            match layout.full_decks() {
+                true => painter.deck_panel(view),
+                false => painter.deck_strip(view),
+            }
+        }
+        if layout.full_decks() {
+            painter.mixer(MixerView {
+                area: layout.mixer,
+                state: &state,
+                meters: self.meters,
             });
         }
-        painter.mixer(MixerView {
-            area: layout.mixer,
-            state: &state,
-            meters: self.meters,
-        });
 
         let drag = match self.grab {
             Some(Grab::Row {
@@ -2428,6 +3167,24 @@ impl Delegate for Frontend {
                 false => self.notice = None,
             }
         }
+        // The menu's track can go (a rescan, a search typed by the controller).
+        if let Some(menu) = &self.menu {
+            match self.browser.rows().find(|t| t.id == menu.track) {
+                Some(track) => {
+                    let (entries, sub) = self.menu_entries(menu, &state);
+                    painter.context_menu(
+                        &layout,
+                        MenuView {
+                            menu,
+                            title: &track.title,
+                            entries: &entries,
+                            sub: &sub,
+                        },
+                    );
+                }
+                None => self.menu = None,
+            }
+        }
         if self.show_help {
             painter.help(&layout);
         }
@@ -2459,20 +3216,6 @@ impl Delegate for Frontend {
         self.hits = painter.hits;
         painter.scene
     }
-}
-
-/// The grid from analysis: the app's own if it is sure of it, else a sidecar's.
-fn analysed_grid(
-    analysis: &TrackAnalysis,
-    sidecar: Option<&dj_library::Track>,
-    rate: u32,
-) -> Option<BeatGrid> {
-    trusted_grid(analysis).or_else(|| {
-        let track = sidecar?;
-        let bpm = track.analysis.bpm?;
-        let anchor = track.analysis.grid_anchor.unwrap_or(0.0);
-        Some(BeatGrid::from_bpm(bpm, anchor * rate as f64, rate))
-    })
 }
 
 /// A change to a deck's beatgrid by hand.
@@ -2597,6 +3340,10 @@ enum UiAction {
     DeleteCollection,
     RemoveFromCollection,
     MoveInPlaylist(i32),
+    /// Save the history being viewed as a playlist.
+    SaveHistory,
+    /// Press twice to forget the earlier session being viewed.
+    DeleteSession,
     /// A beat FX button.
     Fx(FxControl),
 }
@@ -2655,6 +3402,8 @@ fn list_devices() -> Vec<String> {
 pub enum SideView {
     Matching,
     History,
+    /// An earlier session, by index into the browser's list.
+    Session(usize),
 }
 
 /// What MIDI learn binds when a control is clicked on screen.
@@ -2685,6 +3434,7 @@ fn learn_target(control: Control) -> Option<Target> {
             UiAction::LoadSelected(d) => deck(d, D::Load),
             // The bend buttons stand for the jog wheel.
             UiAction::Nudge(d, _) => deck(d, D::Jog),
+            UiAction::PadMode(d, mode) => deck(d, D::PadMode(mode)),
             UiAction::Quantize => global(G::Quantize),
             UiAction::Fx(FxControl::ToggleOn) => global(G::FxOn),
             UiAction::Fx(FxControl::StepKind(_)) => global(G::FxNext),
@@ -2707,6 +3457,9 @@ fn learn_target(control: Control) -> Option<Target> {
             Slider::SamplerLevel => global(G::SamplerLevel),
         },
         Control::BrowserList | Control::BrowserRow(_) => global(G::Browse),
+        // The waveform stands for the platter: touch it and turn it.
+        Control::Waveform(d, _) => deck(d, D::Jog),
+        Control::Pad(d, n) => deck(d, D::Pad(n as u8)),
         _ => None,
     }
 }
@@ -2891,8 +3644,17 @@ enum Control {
     BrowserSource(usize),
     /// The sidebar's Matching and History views.
     BrowserView(SideView),
+    /// A star on a browser row: row and stars.
+    Rating(usize, u8),
     /// A crate or playlist, by index into the browser's list.
     Collection(usize),
+    /// A deck's pad, whatever its mode shows (under the pad's own button), so MIDI
+    /// learn can bind the pad rather than what it does in this mode.
+    Pad(DeckId, usize),
+    /// A line of the right-click menu.
+    Menu(MenuItem),
+    /// The right-click menu between its lines.
+    MenuBackground,
 }
 
 /// A clickable area recorded while painting.
@@ -2930,10 +3692,59 @@ enum Grab {
     Waveform {
         deck: DeckId,
         frames_per_pixel: f64,
+        /// The pointer along the waveform's time axis (x, or y when vertical).
         last_x: f32,
+        vertical: bool,
         /// Dragged (and so scratching) rather than just clicked.
         moved: bool,
     },
+}
+
+fn on_off(on: bool) -> String {
+    match on {
+        true => "On",
+        false => "Off",
+    }
+    .to_string()
+}
+
+/// Open the file manager on the folder holding `path`.
+fn show_in_folder(path: &std::path::Path) {
+    let Some(folder) = path.parent() else {
+        return;
+    };
+    let opener = match cfg!(target_os = "macos") {
+        true => "open",
+        false => "xdg-open",
+    };
+    if let Err(err) = std::process::Command::new(opener)
+        .arg(folder)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        tracing::warn!("can't run {opener}: {err}");
+    }
+}
+
+/// A session's name: when it started, like `Tue 10 Nov 21:30`.
+fn session_name(start: i64) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    match recorder::local_time(start) {
+        Some(tm) => format!(
+            "{} {} {} {:02}:{:02}",
+            DAYS[tm.tm_wday.clamp(0, 6) as usize],
+            tm.tm_mday,
+            MONTHS[tm.tm_mon.clamp(0, 11) as usize],
+            tm.tm_hour,
+            tm.tm_min
+        ),
+        None => format!("{start}"),
+    }
 }
 
 fn unix_now() -> i64 {
@@ -2957,6 +3768,14 @@ fn clock(frames: u64, sample_rate: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn learned_pads_play_what_the_screen_pads_show() {
+        let roll: Vec<f32> = ROLL_PADS.iter().map(|p| p.1).collect();
+        let jump: Vec<f32> = JUMP_PADS.iter().map(|p| p.1).collect();
+        assert_eq!(roll, dj_control::learn::ROLL_BEATS);
+        assert_eq!(jump, dj_control::learn::JUMP_BEATS);
+    }
+
     #[test]
     fn clicked_controls_become_learn_targets() {
         use dj_control::{DeckTarget, GlobalTarget, Target};
@@ -2992,6 +3811,20 @@ mod tests {
             Some(Target::Global(GlobalTarget::Browse))
         );
         assert_eq!(learn_target(Control::Button(UiAction::Help)), None);
+        // Pads learn as pads (following the mode), tabs as pad mode buttons, and the
+        // waveform as the platter.
+        assert_eq!(
+            learn_target(Control::Pad(DeckId::A, 3)),
+            Some(Target::Deck(DeckId::A, DeckTarget::Pad(3)))
+        );
+        assert_eq!(
+            learn_target(Control::Button(UiAction::PadMode(DeckId::B, PadMode::Stems))),
+            Some(Target::Deck(DeckId::B, DeckTarget::PadMode(PadMode::Stems)))
+        );
+        assert_eq!(
+            learn_target(Control::Waveform(DeckId::B, 100.0)),
+            Some(Target::Deck(DeckId::B, DeckTarget::Jog))
+        );
     }
 
     use super::*;

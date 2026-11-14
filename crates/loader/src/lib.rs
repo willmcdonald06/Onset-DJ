@@ -31,6 +31,7 @@ pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "aiff", "aif", "m4
 pub fn analyze_file(
     path: &std::path::Path,
     sample_rate: u32,
+    parts: dj_analysis::Parts,
 ) -> Result<dj_analysis::TrackAnalysis, LoadError> {
     let never = std::sync::atomic::AtomicBool::new(false);
     let mut decoded = None;
@@ -42,7 +43,7 @@ pub fn analyze_file(
         &mut |track, _| decoded = Some(track),
     )?;
     let track = decoded.ok_or(LoadError::Empty)?;
-    Ok(dj_analysis::analyze(&track))
+    Ok(dj_analysis::analyze_with(&track, parts))
 }
 pub use resample::{ResampleError, StereoResampler};
 pub use stems::{LoadedStems, STEMS_SUFFIX, is_stems_file, load_stems, stems_path};
@@ -54,7 +55,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use dj_analysis::TrackAnalysis;
+use dj_analysis::{Parts, TrackAnalysis};
 use dj_engine::{DeckId, StemSet, Track, TrackId, TrackLoad, TrackSender};
 
 /// How often the manager checks for tracks it can free when nothing else happens.
@@ -137,6 +138,7 @@ enum Message {
     Load {
         deck: DeckId,
         path: PathBuf,
+        parts: Parts,
         requested: Instant,
     },
     Playable {
@@ -207,11 +209,19 @@ impl Loader {
         })
     }
 
-    /// Load `path` onto `deck`. The result arrives as a [`LoadEvent`].
+    /// Load `path` onto `deck`, analysing all of it. The result arrives as a
+    /// [`LoadEvent`].
     pub fn load(&self, deck: DeckId, path: PathBuf) {
+        self.load_with(deck, path, Parts::ALL);
+    }
+
+    /// Load `path` onto `deck`, running only the analyses in `parts` (the rest are
+    /// known already, or not wanted).
+    pub fn load_with(&self, deck: DeckId, path: PathBuf, parts: Parts) {
         let message = Message::Load {
             deck,
             path,
+            parts,
             requested: Instant::now(),
         };
         if self.requests.send(message).is_err() {
@@ -380,8 +390,9 @@ impl Manager {
             Message::Load {
                 deck,
                 path,
+                parts,
                 requested,
-            } => self.start(deck, path, requested),
+            } => self.start(deck, path, parts, requested),
             Message::Playable {
                 deck,
                 track,
@@ -506,7 +517,7 @@ impl Manager {
         }
     }
 
-    fn start(&mut self, deck: DeckId, path: PathBuf, requested: Instant) {
+    fn start(&mut self, deck: DeckId, path: PathBuf, parts: Parts, requested: Instant) {
         if let Some(previous) = self.jobs[deck.index()].take() {
             previous.cancel.store(true, Ordering::Relaxed);
         }
@@ -539,7 +550,7 @@ impl Manager {
                 if let (Ok(_), Some(track)) = (&result, decoded) {
                     if !cancel.load(Ordering::Relaxed) {
                         let started = Instant::now();
-                        let analysis = Arc::new(dj_analysis::analyze(&track));
+                        let analysis = Arc::new(dj_analysis::analyze_with(&track, parts));
                         let _ = outbox.send(Message::Analyzed {
                             deck,
                             id,

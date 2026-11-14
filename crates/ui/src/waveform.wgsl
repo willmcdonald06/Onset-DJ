@@ -17,7 +17,8 @@ struct View {
     brightness: f32,
     // 0 = spectrum colours, 1 = three bands.
     style: u32,
-    _pad: f32,
+    // 1: time runs up the view (later audio higher), amplitude across it.
+    vertical: u32,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -43,7 +44,10 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let column = in.pos.x - view.rect.x;
+    var column = in.pos.x - view.rect.x;
+    if (view.vertical == 1u) {
+        column = view.rect.y + view.rect.w - in.pos.y;
+    }
     let position = view.bin_frac + column * view.bins_per_px;
     let base = view.first_bin + i32(floor(position));
     var v = vec4(0.0);
@@ -56,8 +60,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    let half = view.rect.w * 0.5;
-    let d = abs(in.pos.y - (view.rect.y + half)) / half;
+    var half = view.rect.w * 0.5;
+    var d = abs(in.pos.y - (view.rect.y + half)) / half;
+    if (view.vertical == 1u) {
+        half = view.rect.z * 0.5;
+        d = abs(in.pos.x - (view.rect.x + half)) / half;
+    }
     // Bands: r = low, g = mid, b = high, a = full-signal peak. A gentle curve makes
     // quieter bands readable.
     let low = pow(v.r, 0.8);

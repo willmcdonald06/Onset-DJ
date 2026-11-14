@@ -30,7 +30,8 @@ struct ViewUniform {
     brightness: f32,
     /// 0 = spectrum colours, 1 = three bands.
     style: u32,
-    _pad: f32,
+    /// 1: time runs up the view.
+    vertical: u32,
 }
 
 /// A summary on the GPU.
@@ -341,6 +342,6 @@ fn view_uniform(
             WaveformStyle::Spectrum => 0,
             WaveformStyle::ThreeBand => 1,
         },
-        _pad: 0.0,
+        vertical: u32::from(view.vertical),
     })
 }

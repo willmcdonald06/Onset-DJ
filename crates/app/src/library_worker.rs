@@ -6,8 +6,13 @@
 //!   [`DRIVE_POLL_INTERVAL`], and scanned when one appears.
 //! - **Sidecars:** analysis files from the offline analyzer are imported as they appear
 //!   or change.
-//! - **Analysis:** tracks with no analysis are decoded and analysed one at a time, so
-//!   the browser can show BPM and key for everything.
+//! - **Analysis:** tracks picked in the browser ([`LibraryWorker::analyse`]) are
+//!   decoded and analysed one at a time; with automatic analysis on, so is every track
+//!   with no analysis yet. Which analyses run (beatgrid, key, stems) is up to the
+//!   [`AnalysisSettings`].
+//! - **Stems:** separated by the offline analyzer (`tools/analyze/analyze.py
+//!   --stems-only`), a Python program run as a child process on a thread of its own:
+//!   it takes minutes a track. It is paused (SIGSTOP) while a deck plays.
 //!
 //! Not RT-safe. Uses one core while analysing, at the lowest CPU priority. While a
 //! deck plays ([`LibraryWorker::set_paused`]) analysis and the timed rescans wait:
@@ -15,6 +20,7 @@
 //! machine short of memory that stalls the audio thread long enough to drop out. A
 //! RESCAN pressed by hand, or a drive plugged in, still scans at once.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +31,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dj_analysis::{ANALYSIS_VERSION, TrackAnalysis as Analysis};
 use dj_engine::BeatGrid;
 use dj_library::{AnalysisSource, Library, Sidecar, TrackAnalysis, TrackTags, sidecar_path};
+
+use crate::settings::AnalysisSettings;
 
 const RESCAN_INTERVAL: Duration = Duration::from_secs(120);
 const DRIVE_POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -52,10 +60,21 @@ pub enum WorkerEvent {
     Sources(Vec<Source>),
     /// What the worker is doing, for the status line ("" when idle).
     Status(String),
+    /// Something went wrong that the user should hear about once (no analyzer for
+    /// stems, a failed separation).
+    Problem(String),
+    /// A track's stems file was written.
+    StemsReady(PathBuf),
 }
 
 enum Request {
     Rescan,
+    /// Analyse these tracks next. `force` redoes ones already analysed.
+    Analyse {
+        paths: Vec<PathBuf>,
+        force: bool,
+    },
+    Settings(AnalysisSettings),
 }
 
 pub struct LibraryWorker {
@@ -67,7 +86,11 @@ pub struct LibraryWorker {
 }
 
 impl LibraryWorker {
-    pub fn spawn(database: PathBuf, folders: Vec<PathBuf>) -> std::io::Result<Self> {
+    pub fn spawn(
+        database: PathBuf,
+        folders: Vec<PathBuf>,
+        settings: AnalysisSettings,
+    ) -> std::io::Result<Self> {
         let folders = folders
             .into_iter()
             .map(|f| std::fs::canonicalize(&f).unwrap_or(f))
@@ -78,6 +101,9 @@ impl LibraryWorker {
         let thread_stop = Arc::clone(&stop);
         let paused = Arc::new(AtomicBool::new(false));
         let thread_paused = Arc::clone(&paused);
+        let log = database.with_file_name("analyzer.log");
+        let stems =
+            StemsWorker::spawn(outbox.clone(), Arc::clone(&stop), Arc::clone(&paused), log)?;
         let thread = std::thread::Builder::new()
             .name("library".into())
             .spawn(move || {
@@ -97,6 +123,11 @@ impl LibraryWorker {
                     outbox,
                     stop: thread_stop,
                     paused: thread_paused,
+                    settings,
+                    queue: VecDeque::new(),
+                    queued_total: 0,
+                    stems,
+                    stems_swept: false,
                 }
                 .run();
             })?;
@@ -116,6 +147,17 @@ impl LibraryWorker {
 
     pub fn rescan(&self) {
         let _ = self.requests.send(Request::Rescan);
+    }
+
+    /// Analyse `paths` ahead of anything else. Tracks already analysed are skipped
+    /// unless `force`.
+    pub fn analyse(&self, paths: Vec<PathBuf>, force: bool) {
+        let _ = self.requests.send(Request::Analyse { paths, force });
+    }
+
+    /// Use these analysis settings from now on.
+    pub fn set_settings(&self, settings: AnalysisSettings) {
+        let _ = self.requests.send(Request::Settings(settings));
     }
 
     pub fn try_event(&self) -> Option<WorkerEvent> {
@@ -141,6 +183,15 @@ struct Worker {
     outbox: mpsc::Sender<WorkerEvent>,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    settings: AnalysisSettings,
+    /// Tracks picked for analysis, in order, and whether to redo them.
+    queue: VecDeque<(PathBuf, bool)>,
+    /// How many were queued since the queue was last empty (for "3 of 10").
+    queued_total: usize,
+    stems: StemsWorker,
+    /// Whether every track missing stems has been handed to the stems worker (with
+    /// automatic analysis and stems on).
+    stems_swept: bool,
 }
 
 /// Run this thread at the lowest CPU priority (Linux), so it always gives way.
@@ -185,14 +236,14 @@ impl Worker {
             }
             let analysed = match paused {
                 true => {
-                    let waiting = self
-                        .library
-                        .needing_analysis(ANALYSIS_VERSION, 1)
-                        .is_ok_and(|next| !next.is_empty());
-                    if !said_paused && waiting {
-                        self.send(WorkerEvent::Status(
-                            "Analysis paused while a deck plays".to_string(),
-                        ));
+                    if !said_paused && self.has_work() {
+                        let waiting = match self.queue.len() {
+                            0 => String::new(),
+                            n => format!(" ({n} waiting)"),
+                        };
+                        self.send(WorkerEvent::Status(format!(
+                            "Analysis paused while a deck plays{waiting}"
+                        )));
                         said_paused = true;
                     }
                     false
@@ -211,6 +262,27 @@ impl Worker {
             };
             match self.inbox.recv_timeout(wait) {
                 Ok(Request::Rescan) => scan_now = true,
+                Ok(Request::Analyse { paths, force }) => {
+                    if self.queue.is_empty() {
+                        self.queued_total = 0;
+                    }
+                    for path in paths {
+                        if !self.queue.iter().any(|(p, _)| *p == path) {
+                            self.queue.push_back((path, force));
+                            self.queued_total += 1;
+                        }
+                    }
+                    // Say so at once if the decks hold it up.
+                    said_paused = false;
+                }
+                Ok(Request::Settings(settings)) => {
+                    if settings.stems != self.settings.stems || settings.auto != self.settings.auto
+                    {
+                        self.stems_swept = false;
+                    }
+                    self.stems.set_analyzer(settings.analyzer.clone());
+                    self.settings = settings;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -323,8 +395,37 @@ impl Worker {
         Ok(())
     }
 
-    /// Analyse one track that needs it. Returns whether there was one.
+    /// Whether there is analysis waiting to be done.
+    fn has_work(&self) -> bool {
+        !self.queue.is_empty()
+            || (self.settings.auto
+                && self
+                    .library
+                    .needing_analysis(ANALYSIS_VERSION, 1)
+                    .is_ok_and(|next| !next.is_empty()))
+    }
+
+    /// Analyse one track: the next one picked, else (with automatic analysis on) one
+    /// that has none. Returns whether there was one.
     fn analyse_next(&mut self) -> bool {
+        if let Some((path, force)) = self.queue.pop_front() {
+            let done = self.queued_total - self.queue.len();
+            let progress = match self.queued_total {
+                1 => String::new(),
+                total => format!(" ({done} of {total})"),
+            };
+            if force || self.needs_analysis(&path) {
+                self.analyse(&path, &progress);
+            }
+            self.queue_stems(&path);
+            if self.queue.is_empty() {
+                self.send(WorkerEvent::Status(String::new()));
+            }
+            return true;
+        }
+        if !self.settings.auto {
+            return false;
+        }
         let next = match self.library.needing_analysis(ANALYSIS_VERSION, 1) {
             Ok(next) => next,
             Err(err) => {
@@ -333,14 +434,39 @@ impl Worker {
             }
         };
         let Some(path) = next.into_iter().next() else {
+            self.sweep_stems();
             return false;
         };
+        self.analyse(&path, "");
+        self.queue_stems(&path);
+        self.send(WorkerEvent::Status(String::new()));
+        true
+    }
+
+    /// Whether `path` has no up-to-date analysis of the parts asked for.
+    fn needs_analysis(&self, path: &Path) -> bool {
+        let Ok(Some(track)) = self.library.track(path) else {
+            return true;
+        };
+        let current = match track.analysis_source {
+            Some(AnalysisSource::Sidecar) => true,
+            Some(AnalysisSource::App) => track.analysis_version >= Some(ANALYSIS_VERSION),
+            None => false,
+        };
+        !current
+            || (self.settings.grid && track.analysis.bpm.is_none())
+            || (self.settings.key && track.analysis.key.is_none())
+    }
+
+    /// Run the in-app analyses asked for on `path` and store what they find.
+    fn analyse(&mut self, path: &Path, progress: &str) {
+        let parts = self.settings.parts();
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.send(WorkerEvent::Status(format!("Analysing {name}…")));
-        let analysis = match dj_loader::analyze_file(&path, ANALYSIS_RATE) {
+        self.send(WorkerEvent::Status(format!("Analysing {name}{progress}…")));
+        let analysis = match dj_loader::analyze_file(path, ANALYSIS_RATE, parts) {
             Ok(analysis) => to_library(&analysis),
             Err(err) => {
                 tracing::debug!("analysing {}: {err}", path.display());
@@ -348,19 +474,245 @@ impl Worker {
                 TrackAnalysis::default()
             }
         };
-        if let Err(err) = self.library.set_analysis(
-            &path,
-            &analysis,
-            AnalysisSource::App,
-            ANALYSIS_VERSION,
-            None,
-        ) {
+        if let Err(err) =
+            self.library
+                .set_app_analysis(path, &analysis, parts.grid, parts.key, ANALYSIS_VERSION)
+        {
             tracing::warn!("{err}");
         }
         self.send(WorkerEvent::Changed);
-        self.send(WorkerEvent::Status(String::new()));
-        true
     }
+
+    /// Hand `path` to the stems worker if stems are wanted and it has none.
+    fn queue_stems(&self, path: &Path) {
+        if self.settings.stems && !dj_loader::stems_path(path).is_file() {
+            self.stems.queue(path.to_path_buf());
+        }
+    }
+
+    /// With automatic analysis and stems on: hand over every track missing stems,
+    /// once (until the settings change or the library is rescanned).
+    fn sweep_stems(&mut self) {
+        if self.stems_swept || !(self.settings.auto && self.settings.stems) {
+            return;
+        }
+        self.stems_swept = true;
+        let Ok(tracks) = self.library.tracks() else {
+            return;
+        };
+        for track in tracks {
+            self.queue_stems(&track.path);
+        }
+    }
+}
+
+/// Separates stems with the offline analyzer, one track at a time, on its own thread.
+struct StemsWorker {
+    jobs: mpsc::Sender<StemsJob>,
+}
+
+enum StemsJob {
+    Separate(PathBuf),
+    Analyzer(Option<PathBuf>),
+}
+
+/// How often a running separation is checked on (for pausing and stopping).
+const STEMS_POLL: Duration = Duration::from_millis(250);
+
+impl StemsWorker {
+    fn spawn(
+        events: mpsc::Sender<WorkerEvent>,
+        stop: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+        log: PathBuf,
+    ) -> std::io::Result<Self> {
+        let (jobs, inbox) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("stems".into())
+            .spawn(move || {
+                // The analyzer inherits this thread's priority.
+                lowest_priority();
+                let mut analyzer = None;
+                let mut said_missing = false;
+                let mut waiting: VecDeque<PathBuf> = VecDeque::new();
+                while !stop.load(Ordering::Relaxed) {
+                    let job = match waiting.is_empty() {
+                        true => match inbox.recv_timeout(DRIVE_POLL_INTERVAL) {
+                            Ok(job) => Some(job),
+                            Err(RecvTimeoutError::Timeout) => None,
+                            Err(RecvTimeoutError::Disconnected) => return,
+                        },
+                        false => inbox.try_recv().ok(),
+                    };
+                    match job {
+                        Some(StemsJob::Analyzer(path)) => {
+                            analyzer = path;
+                            said_missing = false;
+                            continue;
+                        }
+                        Some(StemsJob::Separate(path)) => {
+                            if !waiting.contains(&path) {
+                                waiting.push_back(path);
+                            }
+                            continue;
+                        }
+                        None => {}
+                    }
+                    if paused.load(Ordering::Relaxed) {
+                        std::thread::sleep(STEMS_POLL);
+                        continue;
+                    }
+                    let Some(path) = waiting.pop_front() else {
+                        continue;
+                    };
+                    if dj_loader::stems_path(&path).is_file() {
+                        continue;
+                    }
+                    let Some(script) = find_analyzer(analyzer.as_deref()) else {
+                        if !said_missing {
+                            said_missing = true;
+                            let _ = events.send(WorkerEvent::Problem(
+                                "Stems are on, but the offline analyzer (tools/analyze/analyze.py) \
+                                 wasn't found: set analyzer = \"...\" under [analysis] in \
+                                 settings.toml"
+                                    .to_string(),
+                            ));
+                        }
+                        waiting.clear();
+                        continue;
+                    };
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let left = match waiting.len() {
+                        0 => String::new(),
+                        n => format!(", {n} more waiting"),
+                    };
+                    let _ = events.send(WorkerEvent::Status(format!(
+                        "Separating stems: {name} (a few minutes{left})…"
+                    )));
+                    let result = separate(&script, &path, &log, &stop, &paused);
+                    let _ = events.send(WorkerEvent::Status(String::new()));
+                    match result {
+                        Ok(()) => {
+                            let _ = events.send(WorkerEvent::StemsReady(path));
+                        }
+                        Err(err) if stop.load(Ordering::Relaxed) => {
+                            tracing::debug!("stems stopped: {err}");
+                        }
+                        Err(err) => {
+                            tracing::warn!("stems for {}: {err}", path.display());
+                            let _ = events.send(WorkerEvent::Problem(format!(
+                                "Couldn't separate stems for {name}: {err} (see {})",
+                                log.display()
+                            )));
+                        }
+                    }
+                }
+            })?;
+        Ok(Self { jobs })
+    }
+
+    fn queue(&self, path: PathBuf) {
+        let _ = self.jobs.send(StemsJob::Separate(path));
+    }
+
+    fn set_analyzer(&self, path: Option<PathBuf>) {
+        let _ = self.jobs.send(StemsJob::Analyzer(path));
+    }
+}
+
+/// The offline analyzer script: `configured` if given, else `$DJ_ANALYZER`, else
+/// `tools/analyze/analyze.py` in a folder above the app (a build in the source tree),
+/// else `~/.local/share/dj/analyze/analyze.py`.
+pub fn find_analyzer(configured: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = configured {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+    if let Some(path) = std::env::var_os("DJ_ANALYZER").map(PathBuf::from) {
+        return path.is_file().then_some(path);
+    }
+    let beside_app = std::env::current_exe().ok().and_then(|exe| {
+        exe.ancestors()
+            .skip(1)
+            .map(|dir| dir.join("tools/analyze/analyze.py"))
+            .find(|p| p.is_file())
+    });
+    let installed = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".local/share/dj/analyze/analyze.py"))
+        .filter(|p| p.is_file());
+    beside_app.or(installed)
+}
+
+/// Run the analyzer's stem separation on `track`, appending its output to `log`.
+/// Paused (SIGSTOP) while `paused` is set, killed when `stop` is.
+fn separate(
+    script: &Path,
+    track: &Path,
+    log: &Path,
+    stop: &AtomicBool,
+    paused: &AtomicBool,
+) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .map_err(|e| format!("can't open {}: {e}", log.display()))?;
+    let _ = writeln!(file, "\n== {} ==", track.display());
+    let stderr = file.try_clone().map_err(|e| e.to_string())?;
+    let mut child = std::process::Command::new("python3")
+        .arg(script)
+        .arg("--stems-only")
+        .arg(track)
+        .stdin(std::process::Stdio::null())
+        .stdout(file)
+        .stderr(stderr)
+        .spawn()
+        .map_err(|e| format!("can't run python3: {e}"))?;
+    let mut stopped = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) => return Err(format!("the analyzer failed ({status})")),
+            Ok(None) => {}
+            Err(err) => return Err(err.to_string()),
+        }
+        if stop.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("stopped".into());
+        }
+        let pause = paused.load(Ordering::Relaxed);
+        if pause != stopped {
+            stopped = pause;
+            signal(&child, pause);
+        }
+        std::thread::sleep(STEMS_POLL);
+    }
+    match dj_loader::stems_path(track).is_file() {
+        true => Ok(()),
+        false => Err("the analyzer wrote no stems file".into()),
+    }
+}
+
+/// Stop (`true`) or continue a child process (Unix; elsewhere it keeps running).
+fn signal(child: &std::process::Child, stop: bool) {
+    #[cfg(unix)]
+    {
+        let sig = match stop {
+            true => libc::SIGSTOP,
+            false => libc::SIGCONT,
+        };
+        // SAFETY: kill only takes a pid and a signal number. The child has not been
+        // waited for, so its pid is still ours.
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, sig);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (child, stop);
 }
 
 /// The in-app analysis in library terms (seconds, pitch classes).
@@ -477,6 +829,72 @@ fn removable_drives() -> Vec<Source> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Waits up to 60 s for `done` to hold, polling the library.
+    fn wait_for(library: &Library, done: impl Fn(&Library) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            if done(library) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[test]
+    fn analyses_only_what_is_asked_for_unless_automatic() {
+        let dir = std::env::temp_dir().join(format!("dj-worker-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("music")).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        for name in ["tone-44k1-stereo.flac", "tone-48k-mono.mp3"] {
+            std::fs::copy(fixture.join(name), dir.join("music").join(name)).unwrap();
+        }
+        let database = dir.join("library.db");
+        let settings = AnalysisSettings {
+            key: false,
+            ..AnalysisSettings::default()
+        };
+        let worker =
+            LibraryWorker::spawn(database.clone(), vec![dir.join("music")], settings.clone())
+                .unwrap();
+        let library = Library::open(&database).unwrap();
+        assert!(wait_for(&library, |l| l
+            .tracks()
+            .is_ok_and(|t| t.len() == 2)));
+        // Scanned, and left alone: automatic analysis is off.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            library
+                .needing_analysis(ANALYSIS_VERSION, 10)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let flac = std::fs::canonicalize(dir.join("music/tone-44k1-stereo.flac")).unwrap();
+        worker.analyse(vec![flac.clone()], true);
+        assert!(wait_for(&library, |l| {
+            l.needing_analysis(ANALYSIS_VERSION, 10)
+                .is_ok_and(|left| left.len() == 1 && !left.contains(&flac))
+        }));
+        let track = library.track(&flac).unwrap().unwrap();
+        assert_eq!(track.analysis_source, Some(AnalysisSource::App));
+        assert_eq!(track.analysis_version, Some(ANALYSIS_VERSION));
+
+        // Automatic: the rest follows by itself.
+        worker.set_settings(AnalysisSettings {
+            auto: true,
+            ..settings
+        });
+        assert!(wait_for(&library, |l| {
+            l.needing_analysis(ANALYSIS_VERSION, 10)
+                .is_ok_and(|left| left.is_empty())
+        }));
+        drop(worker);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn collects_audio_and_skips_hidden_files() {

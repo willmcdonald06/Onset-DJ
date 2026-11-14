@@ -14,7 +14,7 @@ pub mod monitor;
 mod ports;
 mod thread;
 
-pub use learn::{DeckTarget, GlobalTarget, MidiInput, Target};
+pub use learn::{DeckTarget, GlobalTarget, MidiInput, PadMode, Surface, Target};
 pub use ports::{MidiError, MidiPorts, port_names};
 pub use thread::{ControlRequest, ControlSettings, Controller};
 
@@ -54,6 +54,15 @@ pub enum UiEvent {
     },
     /// The learned controls were cleared.
     LearnCleared,
+    /// A learned pad the UI handles (its mode needs the UI, or the UI has DELETE or
+    /// MODE armed): do what the on-screen pad does.
+    Pad {
+        deck: DeckId,
+        pad: usize,
+        pressed: bool,
+    },
+    /// A learned pad mode button switched a deck's pads.
+    PadMode(DeckId, PadMode),
 }
 
 /// A raw message from a controller (a MIDI message, or later a custom-board packet).

@@ -75,6 +75,16 @@ impl Painter {
         self.pads(&v, pads);
     }
 
+    /// Browse mode's slim deck: the header and the overview, no controls.
+    pub fn deck_strip(&mut self, v: DeckView<'_>) {
+        self.panel(v.area);
+        let gap = self.px(6.0);
+        let inner = v.area.inset(self.px(8.0));
+        let (header, rest) = inner.split_top(self.px(40.0), gap);
+        self.deck_header(&v, header);
+        self.overview(v.deck, rest, v.d, v.analysis, v.style);
+    }
+
     fn deck_header(&mut self, v: &DeckView<'_>, area: Area) {
         let color = th().decks[v.deck.index()];
         let d = v.d;
@@ -564,6 +574,8 @@ impl Painter {
         let d = v.d;
         let deck = v.deck;
         for (i, pad) in area.columns(8, self.px(5.0)).enumerate() {
+            // Under the pad's button, for MIDI learn.
+            self.hit(pad, Control::Pad(deck, i));
             match v.pads.mode {
                 PadMode::HotCue => {
                     let cue = d.hot_cues[i];
@@ -685,7 +697,7 @@ impl Painter {
 const STEM_PAD_LABELS: [&str; STEM_COUNT] = ["VOX", "MEL", "BASS", "DRUM"];
 
 /// Grid pads: label and edit.
-const GRID_PADS: [(&str, GridEdit); 8] = [
+pub(super) const GRID_PADS: [(&str, GridEdit); 8] = [
     ("1 HERE", GridEdit::DownbeatHere),
     ("BEAT ›", GridEdit::NextBeat),
     ("½ BEAT", GridEdit::HalfBeat),

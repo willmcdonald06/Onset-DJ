@@ -4,13 +4,14 @@
 use dj_analysis::{Key as MusicalKey, KeyNotation};
 use dj_engine::DeckId;
 use dj_library::CollectionKind;
-use dj_ui::{Align, Color, Rect};
+use dj_library::MAX_RATING;
+use dj_ui::{Align, Color, Rect, Shape};
 
 use super::layout::Area;
 use super::painter::{Painter, ink_on};
 use super::theme::*;
 use super::waves::deck_letter;
-use super::{Control, SideView, UiAction, clock};
+use super::{Control, SideView, UiAction, clock, session_name};
 use crate::browser::{Browser, Column, Filter, track_key};
 
 /// What the browser view draws.
@@ -195,7 +196,7 @@ impl Painter {
                     self.bold(chip, "MIX", 8.0, ink_on(fill), Align::Center);
                     rest
                 }
-                SideView::History => text_area,
+                SideView::History | SideView::Session(_) => text_area,
             };
             self.label(text_area, name, 12.0, side_ink(active), Align::Left);
             self.hit(row, Control::BrowserView(view));
@@ -253,6 +254,74 @@ impl Painter {
                 self.hit(row, Control::Collection(index));
                 y += row_h;
             }
+        }
+
+        // Earlier sessions' histories.
+        if browser.sessions.is_empty() {
+            return;
+        }
+        y += self.px(6.0);
+        if y + row_h > bottom {
+            return;
+        }
+        heading(self, y, "EARLIER SETS");
+        y += row_h;
+        for (index, session) in browser.sessions.iter().enumerate() {
+            if y + row_h > bottom {
+                break;
+            }
+            let row = Area::new(area.x, y, area.width, row_h);
+            let viewing =
+                matches!(browser.filter, Filter::Session { start, .. } if start == session.start);
+            self.side_row(row, viewing, false);
+            let text_area = Area::new(row.x + pad, row.y, row.width - 2.0 * pad, row.height);
+            let (count, name_area) = text_area.split_right(self.px(36.0), self.px(4.0));
+            self.label(
+                name_area,
+                session_name(session.start),
+                12.0,
+                side_ink(viewing),
+                Align::Left,
+            );
+            self.label(
+                count,
+                format!("{}", session.tracks),
+                10.0,
+                th().soft_text,
+                Align::Right,
+            );
+            self.hit(row, Control::BrowserView(SideView::Session(index)));
+            y += row_h;
+        }
+    }
+
+    /// A track's rating: five stars, each one a click target.
+    fn stars(&mut self, cell: Area, rating: u8, row: usize) {
+        let size = self.px(11.0);
+        let step = self.px(13.0);
+        let left = cell.centre_x() - step * MAX_RATING as f32 / 2.0;
+        let top = cell.y + (cell.height - size) / 2.0;
+        for star in 1..=MAX_RATING {
+            let x = left + step * (star - 1) as f32;
+            let shape = match star <= rating {
+                true => Rect::new(x + (step - size) / 2.0, top, size, size, th().warning)
+                    .shape(Shape::Star { outline: 0.0 }),
+                false => Rect::new(
+                    x + (step - size) / 2.0,
+                    top,
+                    size,
+                    size,
+                    th().dim_text.with_alpha(0.6),
+                )
+                .shape(Shape::Star {
+                    outline: self.px(1.0).max(1.0),
+                }),
+            };
+            self.push(shape);
+            self.hit(
+                Area::new(x, cell.y, step, cell.height),
+                Control::Rating(row, star),
+            );
         }
     }
 
@@ -343,6 +412,34 @@ impl Painter {
                 rest = after;
             }
         }
+        // Viewing a history: keep it as a playlist, or forget an earlier one.
+        if browser.filter.is_history() {
+            rest = Area::new(rest.x + gap, rest.y, rest.width - gap, rest.height);
+            let (save, after) = rest.split_left(self.px(132.0), gap);
+            self.tinted_button(
+                save,
+                "SAVE AS PLAYLIST",
+                false,
+                th().soft_text,
+                UiAction::SaveHistory,
+            );
+            rest = after;
+            if let Filter::Session { .. } = browser.filter {
+                let (delete, after) = rest.split_left(self.px(62.0), gap);
+                let label = match v.delete_armed {
+                    true => "SURE?",
+                    false => "FORGET",
+                };
+                self.tinted_button(
+                    delete,
+                    label,
+                    v.delete_armed,
+                    th().soft_text,
+                    UiAction::DeleteSession,
+                );
+                rest = after;
+            }
+        }
         let counts = format!("{} of {} tracks", browser.len(), browser.total());
         let mut status = match browser.status.is_empty() {
             true => counts,
@@ -399,11 +496,13 @@ impl Painter {
         let bpm_w = self.px(64.0);
         let key_w = self.px(56.0);
         let time_w = self.px(56.0);
-        let flexible = (area.width - badge_w - number_w - bpm_w - key_w - time_w).max(0.0);
+        let rating_w = self.px(76.0);
+        let flexible =
+            (area.width - badge_w - number_w - bpm_w - key_w - rating_w - time_w).max(0.0);
         let title_w = flexible * 0.56;
         let artist_w = flexible - title_w;
         // (label, width, sort column, alignment)
-        let columns: [(&str, f32, Option<Column>, Align); 7] = [
+        let columns: [(&str, f32, Option<Column>, Align); 8] = [
             ("", badge_w, None, Align::Left),
             (
                 "#",
@@ -415,6 +514,7 @@ impl Painter {
             ("ARTIST", artist_w, Some(Column::Artist), Align::Left),
             ("BPM", bpm_w, Some(Column::Bpm), Align::Right),
             ("KEY", key_w, Some(Column::Key), Align::Center),
+            ("RATING", rating_w, Some(Column::Rating), Align::Center),
             ("TIME", time_w, Some(Column::Length), Align::Right),
         ];
         let cell_pad = self.px(8.0);
@@ -467,6 +567,8 @@ impl Painter {
                 (false, 1) => self.fill(row, th().row_stripe),
                 (false, _) => {}
             }
+            // Before the cells, so the stars' own targets win.
+            self.hit(row, Control::BrowserRow(row_index));
             // Which deck it is on.
             let mut x = row.x;
             for deck in DeckId::ALL {
@@ -562,6 +664,12 @@ impl Painter {
                 }
             }
             x += key_w;
+            self.stars(
+                Area::new(x, row.y, rating_w, row.height),
+                track.rating,
+                row_index,
+            );
+            x += rating_w;
             let time = track
                 .duration
                 .map(|d| clock((d * 10.0) as u64, 10))
@@ -572,7 +680,6 @@ impl Painter {
                 })
                 .unwrap_or_default();
             self.label(cell(x, time_w), time, 12.0, th().soft_text, Align::Right);
-            self.hit(row, Control::BrowserRow(row_index));
         }
         if browser.total() == 0 {
             let message = "No tracks yet. The library scans ~/Music and USB drives (--music DIR adds \

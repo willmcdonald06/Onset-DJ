@@ -23,7 +23,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 /// Schema version, kept in SQLite's `user_version`.
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
+/// Highest star rating.
+pub const MAX_RATING: u8 = 5;
 /// How long a connection waits for another's write to finish.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -91,8 +93,25 @@ pub struct Track {
     pub duration: Option<f64>,
     pub analysis: TrackAnalysis,
     pub analysis_source: Option<AnalysisSource>,
+    /// Version of the analyser that produced the analysis (see `ANALYSIS_VERSION`).
+    pub analysis_version: Option<u32>,
     /// When it was first scanned (Unix seconds).
     pub added: i64,
+    /// Stars, 0 (unrated) to [`MAX_RATING`].
+    pub rating: u8,
+    /// Times played, in every session.
+    pub plays: u32,
+}
+
+/// One DJ session's history: the tracks played in one run of the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    /// When it started (Unix seconds); also its id.
+    pub start: i64,
+    /// When its last track was played.
+    pub last_played: i64,
+    /// Tracks played (each counted once).
+    pub tracks: usize,
 }
 
 /// A crate (an unordered set of tracks) or a playlist (an ordered list).
@@ -243,6 +262,24 @@ impl Library {
                  ALTER TABLE tracks ADD COLUMN user_bpm REAL;
                  ALTER TABLE tracks ADD COLUMN user_grid_anchor REAL;
                  PRAGMA user_version = 4;
+                 COMMIT;",
+            )?;
+        }
+        if version < 5 {
+            // Star ratings, and every play, grouped into sessions (one per run of the
+            // app, or a run continued after a restart).
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE tracks ADD COLUMN rating INTEGER NOT NULL DEFAULT 0;
+                 CREATE TABLE plays (
+                     id        INTEGER PRIMARY KEY,
+                     track_id  INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                     session   INTEGER NOT NULL,
+                     played_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX plays_by_session ON plays(session);
+                 CREATE INDEX plays_by_track ON plays(track_id);
+                 PRAGMA user_version = 5;
                  COMMIT;",
             )?;
         }
@@ -514,6 +551,42 @@ impl Library {
         Ok(())
     }
 
+    /// Store the parts of the app's own analysis that were run (`grid`: BPM and
+    /// beatgrid, `key`), leaving the others as they are. Never replaces a sidecar's.
+    pub fn set_app_analysis(
+        &mut self,
+        path: &Path,
+        analysis: &TrackAnalysis,
+        grid: bool,
+        key: bool,
+        version: u32,
+    ) -> Result<(), LibraryError> {
+        let (pitch, minor) = match analysis.key {
+            Some((pitch, minor)) => (Some(pitch as i64), Some(minor as i64)),
+            None => (None, None),
+        };
+        self.conn.execute(
+            "UPDATE tracks SET
+                 bpm = CASE WHEN ?6 THEN ?2 ELSE bpm END,
+                 grid_anchor = CASE WHEN ?6 THEN ?3 ELSE grid_anchor END,
+                 key_pitch = CASE WHEN ?7 THEN ?4 ELSE key_pitch END,
+                 key_minor = CASE WHEN ?7 THEN ?5 ELSE key_minor END,
+                 analysis_source = 'app', analysis_version = ?8
+             WHERE path = ?1 AND (analysis_source IS NULL OR analysis_source = 'app')",
+            params![
+                path.to_string_lossy(),
+                analysis.bpm,
+                analysis.grid_anchor,
+                pitch,
+                minor,
+                grid,
+                key,
+                version
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Paths with no analysis (or the app's from an older analyzer version), oldest
     /// first, at most `limit`.
     pub fn needing_analysis(
@@ -567,6 +640,59 @@ impl Library {
         Ok(id)
     }
 
+    /// Set a track's stars (0 clears them).
+    pub fn set_rating(&mut self, track: i64, rating: u8) -> Result<(), LibraryError> {
+        self.conn.execute(
+            "UPDATE tracks SET rating = ?2 WHERE id = ?1",
+            params![track, rating.min(MAX_RATING)],
+        )?;
+        Ok(())
+    }
+
+    /// Note that `track` was played at `at` (Unix seconds) in the session that
+    /// started at `session`. A track counts once per session.
+    pub fn record_play(&mut self, track: i64, session: i64, at: i64) -> Result<(), LibraryError> {
+        self.conn.execute(
+            "INSERT INTO plays (track_id, session, played_at)
+             SELECT ?1, ?2, ?3 WHERE NOT EXISTS
+                 (SELECT 1 FROM plays WHERE track_id = ?1 AND session = ?2)",
+            params![track, session, at],
+        )?;
+        Ok(())
+    }
+
+    /// The most recent sessions, newest first.
+    pub fn sessions(&self, limit: usize) -> Result<Vec<Session>, LibraryError> {
+        let mut statement = self.conn.prepare(
+            "SELECT session, MAX(played_at), COUNT(*) FROM plays
+             GROUP BY session ORDER BY session DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit as i64], |r| {
+            Ok(Session {
+                start: r.get(0)?,
+                last_played: r.get(1)?,
+                tracks: r.get::<_, i64>(2)? as usize,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The tracks played in a session, in the order they were played.
+    pub fn session_tracks(&self, session: i64) -> Result<Vec<i64>, LibraryError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT track_id FROM plays WHERE session = ?1 ORDER BY played_at, id")?;
+        let rows = statement.query_map([session], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Forget a session's history (the plays stay out of play counts too).
+    pub fn delete_session(&mut self, session: i64) -> Result<(), LibraryError> {
+        self.conn
+            .execute("DELETE FROM plays WHERE session = ?1", [session])?;
+        Ok(())
+    }
+
     /// The hot cues saved for the track at `path`, by slot.
     /// The beatgrid set by hand for `path`, if any: BPM and a downbeat in seconds.
     pub fn user_grid(&self, path: &Path) -> Result<Option<(f64, f64)>, LibraryError> {
@@ -580,6 +706,23 @@ impl Library {
             .optional()?;
         Ok(match grid {
             Some((Some(bpm), Some(anchor))) => Some((bpm, anchor)),
+            _ => None,
+        })
+    }
+
+    /// The beatgrid the analysis found for `path` (the app's or a sidecar's, not one
+    /// set by hand): BPM and a beat in seconds.
+    pub fn analysed_grid(&self, path: &Path) -> Result<Option<(f64, f64)>, LibraryError> {
+        let grid = self
+            .conn
+            .query_row(
+                "SELECT bpm, grid_anchor FROM tracks WHERE path = ?1",
+                [path.to_string_lossy()],
+                |r| Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, Option<f64>>(1)?)),
+            )
+            .optional()?;
+        Ok(match grid {
+            Some((Some(bpm), anchor)) => Some((bpm, anchor.unwrap_or(0.0))),
             _ => None,
         })
     }
@@ -654,7 +797,9 @@ impl Library {
 /// A grid set by hand wins over the analysis's.
 const TRACK_COLUMNS: &str = "id, path, title, artist, album, duration, \
                              COALESCE(user_bpm, bpm), COALESCE(user_grid_anchor, grid_anchor), \
-                             key_pitch, key_minor, analysis_source, added";
+                             key_pitch, key_minor, analysis_source, added, rating, \
+                             (SELECT COUNT(*) FROM plays p WHERE p.track_id = tracks.id), \
+                             analysis_version";
 
 fn track_from_row(r: &Row<'_>) -> rusqlite::Result<Track> {
     let path = PathBuf::from(r.get::<_, String>(1)?);
@@ -686,13 +831,72 @@ fn track_from_row(r: &Row<'_>) -> rusqlite::Result<Track> {
             key,
         },
         analysis_source: source,
+        analysis_version: r.get::<_, Option<i64>>(14)?.map(|v| v as u32),
         added: r.get(11)?,
+        rating: r.get::<_, i64>(12)?.clamp(0, MAX_RATING as i64) as u8,
+        plays: r.get::<_, i64>(13)? as u32,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scanned(library: &mut Library, path: &str) -> i64 {
+        let path = Path::new(path);
+        library
+            .upsert_scanned(path, 1, 1, &TrackTags::default(), 0)
+            .unwrap();
+        library.track(path).unwrap().unwrap().id
+    }
+
+    #[test]
+    fn ratings_are_kept_and_capped() {
+        let mut library = Library::open_in_memory().unwrap();
+        let id = scanned(&mut library, "/music/a.flac");
+        assert_eq!(library.tracks().unwrap()[0].rating, 0);
+        library.set_rating(id, 4).unwrap();
+        assert_eq!(library.tracks().unwrap()[0].rating, 4);
+        library.set_rating(id, 9).unwrap();
+        assert_eq!(library.tracks().unwrap()[0].rating, MAX_RATING);
+    }
+
+    #[test]
+    fn plays_make_sessions_and_counts() {
+        let mut library = Library::open_in_memory().unwrap();
+        let a = scanned(&mut library, "/music/a.flac");
+        let b = scanned(&mut library, "/music/b.flac");
+        library.record_play(b, 100, 110).unwrap();
+        library.record_play(a, 100, 120).unwrap();
+        // Once per session.
+        library.record_play(b, 100, 130).unwrap();
+        library.record_play(a, 200, 210).unwrap();
+        assert_eq!(library.session_tracks(100).unwrap(), vec![b, a]);
+        let sessions = library.sessions(10).unwrap();
+        assert_eq!(
+            sessions,
+            vec![
+                Session {
+                    start: 200,
+                    last_played: 210,
+                    tracks: 1
+                },
+                Session {
+                    start: 100,
+                    last_played: 120,
+                    tracks: 2
+                },
+            ]
+        );
+        let plays = |library: &Library, id| {
+            let tracks = library.tracks().unwrap();
+            tracks.iter().find(|t| t.id == id).unwrap().plays
+        };
+        assert_eq!((plays(&library, a), plays(&library, b)), (2, 1));
+        library.delete_session(100).unwrap();
+        assert_eq!(library.sessions(10).unwrap().len(), 1);
+        assert_eq!(plays(&library, b), 0);
+    }
 
     #[test]
     fn hot_cues_round_trip_and_are_replaced() {
@@ -766,6 +970,42 @@ mod tests {
             .upsert_scanned(b, 20, 1, &TrackTags::default(), 200)
             .unwrap();
         assert_eq!(library.tracks().unwrap().len(), 2, "back again");
+    }
+
+    #[test]
+    fn partial_app_analysis_keeps_the_parts_not_run() {
+        let mut library = Library::open_in_memory().unwrap();
+        let a = Path::new("/music/a.mp3");
+        library.upsert_scanned(a, 10, 1, &tags("A"), 100).unwrap();
+        let full = TrackAnalysis {
+            bpm: Some(126.0),
+            grid_anchor: Some(0.25),
+            key: Some((9, true)),
+        };
+        library.set_app_analysis(a, &full, true, true, 4).unwrap();
+        // Key only: the grid stays.
+        let key_only = TrackAnalysis {
+            key: Some((2, false)),
+            ..TrackAnalysis::default()
+        };
+        library.set_app_analysis(a, &key_only, false, true, 4).unwrap();
+        let track = library.track(a).unwrap().unwrap();
+        assert_eq!(track.analysis.bpm, Some(126.0));
+        assert_eq!(track.analysis.grid_anchor, Some(0.25));
+        assert_eq!(track.analysis.key, Some((2, false)));
+        assert_eq!(track.analysis_version, Some(4));
+        assert_eq!(library.analysed_grid(a).unwrap(), Some((126.0, 0.25)));
+        assert_eq!(track.analysis_source, Some(AnalysisSource::App));
+        // Never over a sidecar.
+        let sidecar = TrackAnalysis {
+            bpm: Some(128.0),
+            ..TrackAnalysis::default()
+        };
+        library
+            .set_analysis(a, &sidecar, AnalysisSource::Sidecar, 1, Some(5))
+            .unwrap();
+        library.set_app_analysis(a, &full, true, true, 4).unwrap();
+        assert_eq!(library.track(a).unwrap().unwrap().analysis, sidecar);
     }
 
     #[test]

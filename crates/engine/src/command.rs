@@ -27,6 +27,9 @@ pub enum Command {
     /// Quantize (snap cues and jumps to the beatgrid) on or off, for both decks.
     SetQuantize(bool),
     ToggleQuantize,
+    /// Whether starting a loop on a stopped deck also starts it playing (as
+    /// Rekordbox does). Off by default: the loop is set and the deck stays put.
+    SetLoopStartsPlay(bool),
     /// Test tone on or off.
     SetToneEnabled(bool),
     /// Flip the test tone on or off.

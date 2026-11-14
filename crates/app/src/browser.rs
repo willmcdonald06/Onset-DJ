@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::collections::{HashMap, HashSet};
 
 use dj_analysis::{Key, Mode};
-use dj_library::{Collection, CollectionKind, Track};
+use dj_library::{Collection, CollectionKind, Session, Track};
 
 use crate::library_worker::Source;
 
@@ -20,6 +20,8 @@ pub enum Column {
     Key,
     Length,
     Added,
+    /// Stars.
+    Rating,
     /// How well it fits what's playing (the Matching view).
     Match,
 }
@@ -63,6 +65,8 @@ pub struct Browser {
     /// Tracks played this session, in order.
     pub history: Vec<i64>,
     played: HashSet<i64>,
+    /// Earlier sessions' histories, newest first (not this one).
+    pub sessions: Vec<Session>,
 }
 
 /// Which tracks the browser shows.
@@ -82,6 +86,8 @@ pub enum Filter {
     Matching,
     /// Tracks played this session, in order.
     History,
+    /// An earlier session: its start (its id) and the tracks played, in order.
+    Session { start: i64, order: Vec<i64> },
 }
 
 impl Filter {
@@ -94,7 +100,12 @@ impl Filter {
 
     /// Whether the view has its own order (shown in the # column).
     pub fn is_ordered(&self) -> bool {
-        self.is_playlist() || *self == Filter::History
+        self.is_playlist() || self.is_history()
+    }
+
+    /// This session's history or an earlier one's.
+    pub fn is_history(&self) -> bool {
+        matches!(self, Filter::History | Filter::Session { .. })
     }
 
     pub fn is_playlist(&self) -> bool {
@@ -127,6 +138,7 @@ impl Browser {
             match_tolerance: MATCH_TOLERANCES[1],
             history: Vec::new(),
             played: HashSet::new(),
+            sessions: Vec::new(),
         }
     }
 
@@ -135,13 +147,35 @@ impl Browser {
         self.played.contains(&track)
     }
 
-    /// Note that `track` has been played (once per session).
-    pub fn mark_played(&mut self, track: i64) {
-        if self.played.insert(track) {
+    /// Note that `track` has been played (once per session). Returns whether it is
+    /// new to this session's history.
+    pub fn mark_played(&mut self, track: i64) -> bool {
+        let new = self.played.insert(track);
+        if new {
             self.history.push(track);
             if self.filter == Filter::History {
                 self.rebuild();
             }
+        }
+        new
+    }
+
+    /// Start from a history already played (a session continued after a restart).
+    pub fn set_history(&mut self, history: Vec<i64>) {
+        self.played = history.iter().copied().collect();
+        self.history = history;
+        if self.filter == Filter::History {
+            self.rebuild();
+        }
+    }
+
+    /// Change a track's stars as shown (the library is saved separately).
+    pub fn set_rating(&mut self, id: i64, rating: u8) {
+        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+            track.rating = rating;
+        }
+        if self.sort == Column::Rating {
+            self.rebuild();
         }
     }
 
@@ -305,7 +339,10 @@ impl Browser {
                 kind: CollectionKind::Playlist,
                 order,
                 ..
-            } => order.iter().position(|&id| id == track).map(|i| i + 1),
+            }
+            | Filter::Session { order, .. } => {
+                order.iter().position(|&id| id == track).map(|i| i + 1)
+            }
             _ => None,
         }
     }
@@ -316,8 +353,8 @@ impl Browser {
             true => self.ascending = !self.ascending,
             false => {
                 self.sort = column;
-                // Newest first is what you want for "added"; A–Z for the rest.
-                self.ascending = column != Column::Added;
+                // Newest and best first; A–Z for the rest.
+                self.ascending = !matches!(column, Column::Added | Column::Rating);
             }
         }
         self.rebuild();
@@ -361,7 +398,7 @@ impl Browser {
             .collect();
         // Position of each track in a crate or playlist; tracks not in it are hidden.
         let positions: Option<HashMap<i64, usize>> = match &self.filter {
-            Filter::Collection { order, .. } => {
+            Filter::Collection { order, .. } | Filter::Session { order, .. } => {
                 Some(order.iter().enumerate().map(|(i, &id)| (id, i)).collect())
             }
             Filter::History => Some(
@@ -387,9 +424,11 @@ impl Browser {
                 let in_source = match &self.filter {
                     Filter::All => true,
                     Filter::Folder(root) => track.path.starts_with(root),
-                    Filter::Collection { .. } | Filter::History => positions
-                        .as_ref()
-                        .is_some_and(|p| p.contains_key(&track.id)),
+                    Filter::Collection { .. } | Filter::History | Filter::Session { .. } => {
+                        positions
+                            .as_ref()
+                            .is_some_and(|p| p.contains_key(&track.id))
+                    }
                     Filter::Matching => scores.contains_key(&track.id),
                 };
                 in_source && matches_search(track, &words)
@@ -422,6 +461,7 @@ impl Browser {
                     .partial_cmp(&b.duration)
                     .unwrap_or(std::cmp::Ordering::Equal),
                 Column::Added => a.added.cmp(&b.added).then(a.id.cmp(&b.id)),
+                Column::Rating => a.rating.cmp(&b.rating),
                 Column::Match => {
                     let score = |t: &Track| scores.get(&t.id).copied().unwrap_or(f64::MAX);
                     score(a)
@@ -512,7 +552,10 @@ mod tests {
                 key: Some(((id % 12) as u8, id % 2 == 0)),
             },
             analysis_source: None,
+            analysis_version: None,
             added,
+            rating: 0,
+            plays: 0,
         }
     }
 
@@ -561,7 +604,10 @@ mod tests {
                 key: Some((pitch, minor)),
             },
             analysis_source: None,
+            analysis_version: None,
             added: id,
+            rating: 0,
+            plays: 0,
         }
     }
 
@@ -637,6 +683,39 @@ mod tests {
         assert!(b.was_played(1) && !b.was_played(2));
         b.set_filter(Filter::All);
         assert_eq!(b.sort, Column::Added);
+    }
+
+    #[test]
+    fn a_continued_session_keeps_its_history() {
+        let mut b = browser();
+        b.set_history(vec![2, 3]);
+        assert!(b.was_played(3));
+        // Already in the history: not new.
+        assert!(!b.mark_played(2));
+        assert!(b.mark_played(1));
+        assert_eq!(b.history, [2, 3, 1]);
+    }
+
+    #[test]
+    fn earlier_sets_show_in_play_order() {
+        let mut b = browser();
+        b.set_filter(Filter::Session {
+            start: 5,
+            order: vec![3, 1],
+        });
+        assert_eq!(titles(&b), ["Hot Off The Press", "Jam"]);
+        assert_eq!(b.playlist_position(1), Some(2));
+        assert!(b.filter.is_history() && b.filter.is_ordered());
+    }
+
+    #[test]
+    fn ratings_sort_best_first() {
+        let mut b = browser();
+        b.set_rating(2, 5);
+        b.set_rating(1, 3);
+        b.sort_by(Column::Rating);
+        assert!(!b.ascending);
+        assert_eq!(titles(&b), ["New Rules", "Jam", "Hot Off The Press"]);
     }
 
     #[test]

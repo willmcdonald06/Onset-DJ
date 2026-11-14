@@ -28,6 +28,7 @@ const KIND_STROKE: i32 = 1;
 const KIND_ARC: i32 = 2;
 const KIND_TRIANGLE: i32 = 3;
 const KIND_SPIKE: i32 = 4;
+const KIND_STAR: i32 = 5;
 const PI: f32 = 3.14159265;
 
 @vertex
@@ -74,6 +75,21 @@ fn triangle(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 {
         vec2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)),
     );
     return -sqrt(d.x) * sign(d.y);
+}
+
+// A five-pointed star, point up, outer radius `r`, inner radius `r * inner` (after
+// Inigo Quilez's star SDF; y points down here, hence the flip).
+fn star5(p_in: vec2<f32>, r: f32, inner: f32) -> f32 {
+    let k1 = vec2(0.809016994375, -0.587785252292);
+    let k2 = vec2(-k1.x, k1.y);
+    var p = vec2(abs(p_in.x), -p_in.y);
+    p = p - 2.0 * max(dot(k1, p), 0.0) * k1;
+    p = p - 2.0 * max(dot(k2, p), 0.0) * k2;
+    p.x = abs(p.x);
+    p.y = p.y - r;
+    let ba = inner * vec2(-k1.y, k1.x) - vec2(0.0, 1.0);
+    let h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+    return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
 }
 
 @fragment
@@ -137,6 +153,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 h = half.yx;
             }
             d = triangle(q, vec2(-h.x, -h.y), vec2(-h.x, h.y), vec2(h.x, 0.0));
+        }
+        case KIND_STAR: {
+            // Centred on its own centroid, a little below the box's middle.
+            let r = min(half.x, half.y) * 1.05;
+            let star = star5(p - vec2(0.0, r * 0.1), r, 0.45);
+            let w = in.params.x;
+            d = star;
+            if (w > 0.0) {
+                d = abs(star + w * 0.5) - w * 0.5;
+            }
         }
         default: {
             d = round_box(p, half, radius);

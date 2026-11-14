@@ -1,6 +1,6 @@
-# dj
+# Onset DJ
 
-A standalone two-deck DJ application in Rust. It is developed on macOS/Linux with a
+Onset DJ is a standalone two-deck DJ application in Rust. It is developed on macOS/Linux with a
 Roland DJ-505 and targets a Raspberry Pi CM5 with a 7″ touchscreen.
 
 ![Two decks playing: full-width scrolling waveforms with beatgrids and transient markers, deck panels either side of the mixer, and the library browser below](demo.png)
@@ -213,7 +213,13 @@ keys, shown by an outline in the selected deck's colour; clicking anywhere else,
   drive), are left out.
 - **History**: the tracks played this session, in order. A track counts as played after
   30 seconds with its fader up; played tracks are ticked and dimmed everywhere, so the
-  ones still to play stand out.
+  ones still to play stand out. History is saved: if the app restarts within 30
+  minutes of the last track played, it carries on the same session. Earlier sessions
+  are under **EARLIER SETS** (named by when they started, the last six). SAVE AS
+  PLAYLIST keeps any history as a playlist (`Set Tue 10 Nov 21:30`); FORGET (press
+  twice) deletes an earlier one.
+- **Ratings**: click a star in the RATING column to rate a track (click the same star
+  again to clear it). Sorting by rating puts the best first.
 - **Crates** (unordered, sorted like the rest) and **playlists** (your order, shown in
   the # column) are in the sidebar. The + by CRATES or PLAYLISTS makes one and you
   type its name (Enter to keep it). Drag a track onto one to add it. While viewing one:
@@ -316,12 +322,21 @@ on screen, then press or move the one on the controller you want for it; repeat,
 **DONE** (or **Esc**). **CLEAR ALL** forgets the controller's learned controls.
 
 - Buttons can be learned from notes or CCs; knobs and faders need a CC or pitch bend
-  (14-bit), and a button offered for a fader is refused with a message. The bend (◂ ▸)
-  buttons stand for the jog wheel and the track list for the browse knob: both take
-  endless encoders (either common encoding is recognised).
+  (14-bit), and a button offered for a fader is refused with a message. The track list
+  stands for the browse knob, which takes an endless encoder (either common encoding is
+  recognised).
+- **Platters**: click the deck's waveform (or a bend ◂ ▸ button), then touch the
+  platter's top and turn it, then turn it by its side too. A touch-sensitive platter's
+  touch note becomes its touch sensor and the turns its jog: turning with a hand on top
+  scratches, turning the side nudges. Many platters send a different CC for each way
+  of turning, so the jog keeps every one it's turned with until another control is
+  picked. A platter without a touch sensor just nudges.
+- **Pads**: clicking a pad learns *that pad*, not what it does now, so it follows the
+  deck's pad mode (hot cue, roll, jump, grid, stems, sampler) like the on-screen pad.
+  The mode tabs above the pads learn as mode buttons, lit while their mode is on.
 - Learned controls win over a built-in mapping, so the DJ-505's can be changed too.
-- Buttons with a state (play, sync, key lock, hot cues, loop, slip, reverse, headphone
-  cue, quantize, FX on, sampler pads) get their LED lit by sending the note back, which
+- Buttons with a state (play, sync, key lock, hot cues, pads, pad modes, loop, slip,
+  reverse, headphone cue, quantize, FX on, sampler pads) get their LED lit by sending the note back, which
   most controllers understand.
 - With no controller that the app knows, it connects to the first MIDI input it finds
   (or the one `--midi NAME` names), so it can be taught.
@@ -338,9 +353,11 @@ bindings = [
 ```
 
 `midi` is `note CH NUM`, `cc CH NUM` or `pitch CH` (channels 1–16). Deck actions are
-`deck A …` or `deck B …` followed by: play, cue, sync, key lock, hot cue 1–8, loop,
-loop halve, loop double, loop in, loop out, reloop, slip, reverse, headphone cue,
-load, tempo, fader, trim, eq low, eq mid, eq high, filter, jog. The others: quantize,
+`deck A …` or `deck B …` followed by: play, cue, sync, key lock, pad 1–8 (follows
+the pad mode), pad mode hot cue/roll/jump/grid/stems/sampler, hot cue 1–8 (always a
+hot cue), loop, loop halve, loop double, loop in, loop out, reloop, slip, reverse,
+headphone cue, load, tempo, fader, trim, eq low, eq mid, eq high, filter, jog, jog
+touch. The others: quantize,
 fx on, fx next, fx tap, fx level, main level, phones level, cue mix, sampler 1–8,
 sampler level, browse, browse press.
 
@@ -468,6 +485,12 @@ recording, the file is called `….wav.part` with its header updated every secon
 the app dies, the next start repairs and renames it. A recording longer than WAV's
 4 GB limit (about 4 hours at 48 kHz) carries on in `… part 2.wav`.
 
+Each recording gets a **tracklist** next to it: `<name>.txt`, one line per track with
+its time (`3. 12:41 Artist – Title`, ready to paste into a mix's description), and
+`<name>.cue`, a CUE sheet so players can skip between tracks. A track is listed once it
+has been heard for 30 seconds, at the time it was first heard (playing with its fader
+up). Both files are rewritten as each track is added, so a crash loses nothing.
+
 ## Real-time audio and memory
 
 The app is meant to run on a Raspberry Pi with 2 GB, so it keeps its memory small and
@@ -513,7 +536,11 @@ track runs out) while the other synced deck plays, that deck takes over at its t
 and loading a new track onto the master hands over first. So the tempo carries on from
 track to track and never jumps to the next track's BPM. If the new master's tempo is
 past its fader's range, the range widens to fit.
-A following deck you start lands on the master's beat. Pressing S says on screen what
+Nudging either synced deck (jog, bend buttons, **,/.**, or a scratch) moves where the
+follower sits against the master's beat, and sync then holds that offset instead of
+pulling back to the beatgrids, so a nudge fixes a sync that's slightly off. Turning
+SYNC on again, or loading a track, goes back to the grids.
+A following deck you start lands on the master's beat (plus any nudged offset). Pressing S says on screen what
 happened, or why sync isn't possible (an empty deck, or a deck with no beatgrid).
 
 Quantize (**Q**, on at start unless the settings say otherwise) makes cue points snap to the nearest beat and ←/→ jump by whole bars

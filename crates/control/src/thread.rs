@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use dj_engine::EngineHandle;
 
-use crate::learn::{Learned, MidiInput, Target, port_key};
+use dj_engine::DeckId;
+
+use crate::learn::{DeckTarget, Learned, MidiInput, PadMode, Surface, Target, port_key};
 use crate::{
     Mapping, MidiMessage, MidiPorts, RawMessage, UiEvent, is_timing, mapping_for_port, port_names,
 };
@@ -40,6 +42,13 @@ pub enum ControlRequest {
     CancelLearn,
     /// Forget every learned control for the connected controller.
     ClearLearned,
+    /// A deck's pads changed on screen: their mode, and whether the UI wants pad
+    /// presses itself (see [`Surface::pads_to_ui`]).
+    Pads {
+        deck: DeckId,
+        mode: PadMode,
+        to_ui: bool,
+    },
 }
 
 /// Handle to the control thread. Dropping it switches the controller's LEDs off and
@@ -124,6 +133,7 @@ fn run(
 ) {
     // A control waiting to be learned.
     let mut learning: Option<Target> = None;
+    let mut surface = Surface::default();
     let (sender, inbox) = mpsc::channel::<Incoming>();
     let mut active: Option<Active> = None;
     let mut next_scan = Instant::now();
@@ -154,6 +164,10 @@ fn run(
             match request {
                 ControlRequest::Learn(target) => learning = Some(target),
                 ControlRequest::CancelLearn => learning = None,
+                ControlRequest::Pads { deck, mode, to_ui } => {
+                    surface.pad_mode[deck.index()] = mode;
+                    surface.pads_to_ui[deck.index()] = to_ui;
+                }
                 ControlRequest::ClearLearned => {
                     if let Some(active) = active.as_mut() {
                         active.learned.clear();
@@ -193,7 +207,10 @@ fn run(
                             let _ = ui.send(event);
                         };
                         let parsed = MidiMessage::parse(raw.bytes);
-                        if active.learned.on_message(&parsed, &mut emit, &mut to_ui) {
+                        if active
+                            .learned
+                            .on_message(&parsed, &mut surface, &mut emit, &mut to_ui)
+                        {
                             continue;
                         }
                         if let Some(mapping) = active.mapping.as_mut() {
@@ -220,7 +237,7 @@ fn run(
                 if let Some(mapping) = mapping.as_mut() {
                     mapping.update_feedback(&state, now, &mut |bytes| ports.send(bytes));
                 }
-                learned.update_feedback(&state, &mut |bytes| ports.send(bytes));
+                learned.update_feedback(&state, &surface, &mut |bytes| ports.send(bytes));
             }
         }
     }
@@ -249,18 +266,34 @@ fn learn(active: &mut Active, target: Target, bytes: &[u8], ui: &mpsc::Sender<Ui
     let Some((input, _, _)) = MidiInput::from_message(&message) else {
         return false;
     };
+    // A touch-sensitive platter sends its touch note before it turns: that note is
+    // the jog's touch sensor. Keep waiting for the turn.
+    if let (Target::Deck(deck, DeckTarget::Jog), MidiInput::Note { .. }) = (target, input) {
+        let touch = Target::Deck(deck, DeckTarget::JogTouch);
+        if active.learned.bind(input, touch) {
+            save_learned(active, input, touch, ui);
+        }
+        return false;
+    }
     if !target.accepts(input) {
         let _ = ui.send(UiEvent::LearnRefused { input, target });
         return false;
     }
-    active.learned.bind(input, target);
+    if active.learned.bind(input, target) {
+        save_learned(active, input, target, ui);
+    }
+    // A platter sends one CC turned by its side and another turned by its top: keep
+    // learning until another control is picked, so both can be.
+    !target.takes_many_inputs()
+}
+
+fn save_learned(active: &Active, input: MidiInput, target: Target, ui: &mpsc::Sender<UiEvent>) {
     match active.learned.save() {
         Ok(()) => tracing::info!("learned {input} → {target}"),
         Err(err) => tracing::warn!("can't save the learned mapping: {err}"),
     }
     let _ = ui.send(UiEvent::Learned { input, target });
     let _ = ui.send(active.connected_event());
-    true
 }
 
 /// Ports that are never a controller.

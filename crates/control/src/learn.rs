@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use dj_engine::{
     ChannelControl, Command, DeckAction, DeckId, EngineSnapshot, FxControl, HotCue, MasterControl,
-    SamplerControl, Transport,
+    STEM_COUNT, SamplerControl, Stem, Transport,
 };
 use serde::{Deserialize, Serialize};
 
@@ -110,6 +110,62 @@ impl std::str::FromStr for MidiInput {
     }
 }
 
+/// What a deck's eight pads do, as picked by the tabs above them on screen (or by
+/// learned pad mode buttons).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PadMode {
+    #[default]
+    HotCue,
+    Roll,
+    Jump,
+    /// Fixing the beatgrid by hand.
+    Grid,
+    /// Pads 1–4 mute and unmute the stems; 5–8 play one alone.
+    Stems,
+    /// The shared sampler bank.
+    Sampler,
+}
+
+impl PadMode {
+    pub const ALL: [PadMode; 6] = [
+        PadMode::HotCue,
+        PadMode::Roll,
+        PadMode::Jump,
+        PadMode::Grid,
+        PadMode::Stems,
+        PadMode::Sampler,
+    ];
+
+    /// The name in learned mapping files.
+    pub fn name(self) -> &'static str {
+        match self {
+            PadMode::HotCue => "hot cue",
+            PadMode::Roll => "roll",
+            PadMode::Jump => "jump",
+            PadMode::Grid => "grid",
+            PadMode::Stems => "stems",
+            PadMode::Sampler => "sampler",
+        }
+    }
+}
+
+/// Roll pad lengths in beats, matching the on-screen pads.
+pub const ROLL_BEATS: [f32; 8] = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
+/// Beat jump pads: back on the top row, forward on the bottom, matching the screen.
+pub const JUMP_BEATS: [f32; 8] = [-1.0, -2.0, -4.0, -8.0, 1.0, 2.0, 4.0, 8.0];
+
+/// What learned controls need to know beyond the engine state: each deck's pad mode
+/// (told by the UI, or changed by a learned pad mode button) and whether its platter
+/// is touched. Kept by the control thread across reconnects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Surface {
+    pub pad_mode: [PadMode; 2],
+    /// The UI has its own say in the next pad press (DELETE armed, say), so pads go
+    /// to the UI rather than straight to the engine.
+    pub pads_to_ui: [bool; 2],
+    pub jog_touched: [bool; 2],
+}
+
 /// A function on one deck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeckTarget {
@@ -117,8 +173,13 @@ pub enum DeckTarget {
     Cue,
     Sync,
     KeyLock,
-    /// 0-based.
+    /// Always this hot cue, whatever the pad mode. 0-based.
     HotCue(u8),
+    /// One of the deck's eight pads, doing whatever the deck's pad mode says, as the
+    /// on-screen pad does. 0-based.
+    Pad(u8),
+    /// A button that switches the deck's pads to a mode.
+    PadMode(PadMode),
     Loop,
     LoopHalve,
     LoopDouble,
@@ -136,8 +197,11 @@ pub enum DeckTarget {
     EqMid,
     EqHigh,
     Filter,
-    /// A jog wheel or encoder: bends the tempo.
+    /// A jog wheel or encoder: scratches while its platter is touched, else bends the
+    /// tempo.
     Jog,
+    /// The jog wheel's touch sensor: a hand on top holds the record to scratch.
+    JogTouch,
 }
 
 /// A function not tied to a deck.
@@ -177,7 +241,7 @@ enum Kind {
     Relative,
 }
 
-const DECK_TARGETS: [(&str, DeckTarget); 22] = [
+const DECK_TARGETS: [(&str, DeckTarget); 23] = [
     ("play", DeckTarget::Play),
     ("cue", DeckTarget::Cue),
     ("sync", DeckTarget::Sync),
@@ -200,6 +264,7 @@ const DECK_TARGETS: [(&str, DeckTarget); 22] = [
     ("eq high", DeckTarget::EqHigh),
     ("filter", DeckTarget::Filter),
     ("jog", DeckTarget::Jog),
+    ("jog touch", DeckTarget::JogTouch),
 ];
 
 const GLOBAL_TARGETS: [(&str, GlobalTarget); 11] = [
@@ -221,6 +286,10 @@ impl std::fmt::Display for Target {
         match *self {
             Target::Deck(deck, DeckTarget::HotCue(n)) => {
                 write!(f, "deck {deck:?} hot cue {}", n + 1)
+            }
+            Target::Deck(deck, DeckTarget::Pad(n)) => write!(f, "deck {deck:?} pad {}", n + 1),
+            Target::Deck(deck, DeckTarget::PadMode(mode)) => {
+                write!(f, "deck {deck:?} pad mode {}", mode.name())
             }
             Target::Deck(deck, target) => {
                 let name = DECK_TARGETS
@@ -261,6 +330,16 @@ impl std::str::FromStr for Target {
             };
             if let Some(n) = name.strip_prefix("hot cue ").and_then(pad) {
                 return Ok(Target::Deck(deck, DeckTarget::HotCue(n)));
+            }
+            if let Some(mode) = name.strip_prefix("pad mode ") {
+                return PadMode::ALL
+                    .into_iter()
+                    .find(|m| m.name() == mode.trim())
+                    .map(|m| Target::Deck(deck, DeckTarget::PadMode(m)))
+                    .ok_or_else(|| format!("{text:?}: no pad mode {mode:?}"));
+            }
+            if let Some(n) = name.strip_prefix("pad ").and_then(pad) {
+                return Ok(Target::Deck(deck, DeckTarget::Pad(n)));
             }
             return DECK_TARGETS
                 .iter()
@@ -306,6 +385,11 @@ impl Target {
         }
     }
 
+    /// Whether more than one MIDI control can drive this one: a jog wheel's side and top.
+    pub fn takes_many_inputs(self) -> bool {
+        matches!(self, Target::Deck(_, DeckTarget::Jog))
+    }
+
     /// Whether the control can bind to `input`: levels need a CC or pitch bend, endless
     /// encoders a CC. Buttons take anything.
     pub fn accepts(self, input: MidiInput) -> bool {
@@ -320,7 +404,14 @@ impl Target {
 
     /// Act on the control's new value. `value` is 0..1; `raw` the 7-bit value (for
     /// relative encoders).
-    fn act(self, value: f32, raw: u8, emit: &mut dyn FnMut(Command), ui: &mut dyn FnMut(UiEvent)) {
+    fn act(
+        self,
+        value: f32,
+        raw: u8,
+        surface: &mut Surface,
+        emit: &mut dyn FnMut(Command),
+        ui: &mut dyn FnMut(UiEvent),
+    ) {
         let pressed = value >= 0.5;
         let centred = value * 2.0 - 1.0;
         let deck = |deck, action| Command::deck(deck, action);
@@ -338,6 +429,24 @@ impl Target {
                     true => emit(deck(d, DeckAction::HotCuePress(n as usize))),
                     false => emit(deck(d, DeckAction::HotCueRelease(n as usize))),
                 },
+                DeckTarget::Pad(n) => press_pad(d, n as usize, pressed, surface, emit, ui),
+                DeckTarget::PadMode(mode) if pressed => {
+                    surface.pad_mode[d.index()] = mode;
+                    ui(UiEvent::PadMode(d, mode));
+                }
+                DeckTarget::JogTouch => {
+                    let touched = &mut surface.jog_touched[d.index()];
+                    if pressed != *touched {
+                        *touched = pressed;
+                        emit(deck(
+                            d,
+                            match pressed {
+                                true => DeckAction::ScratchStart,
+                                false => DeckAction::ScratchEnd,
+                            },
+                        ));
+                    }
+                }
                 DeckTarget::Loop if pressed => emit(deck(d, DeckAction::AutoLoop { beats: 4.0 })),
                 DeckTarget::LoopHalve if pressed => emit(deck(d, DeckAction::LoopHalve)),
                 DeckTarget::LoopDouble if pressed => emit(deck(d, DeckAction::LoopDouble)),
@@ -356,14 +465,17 @@ impl Target {
                 DeckTarget::EqHigh => emit(channel(d, ChannelControl::EqHigh(value))),
                 DeckTarget::Filter => emit(channel(d, ChannelControl::Filter(centred))),
                 DeckTarget::Jog => {
-                    let steps = relative_steps(raw);
-                    if steps != 0 {
-                        emit(deck(
-                            d,
-                            DeckAction::Nudge {
-                                amount: steps as f32 * JOG_NUDGE,
+                    let steps = relative_steps(raw) as f32;
+                    if steps != 0.0 {
+                        let action = match surface.jog_touched[d.index()] {
+                            true => DeckAction::ScratchMove {
+                                seconds: steps * JOG_SCRATCH_SECONDS,
                             },
-                        ));
+                            false => DeckAction::Nudge {
+                                amount: steps * JOG_NUDGE,
+                            },
+                        };
+                        emit(deck(d, action));
                     }
                 }
                 _ => {}
@@ -399,11 +511,31 @@ impl Target {
     }
 
     /// Whether the target's LED should be lit, for targets that have a state.
-    fn lit(self, state: &EngineSnapshot) -> Option<bool> {
+    fn lit(self, state: &EngineSnapshot, surface: &Surface) -> Option<bool> {
         match self {
             Target::Deck(deck, target) => {
                 let d = state.deck(deck);
                 match target {
+                    DeckTarget::Pad(n) => {
+                        let n = n as usize;
+                        Some(match surface.pad_mode[deck.index()] {
+                            PadMode::HotCue => d.hot_cues.get(n).is_some_and(HotCue::is_set),
+                            PadMode::Roll => d.rolling,
+                            PadMode::Jump | PadMode::Grid => false,
+                            PadMode::Stems => {
+                                let stem = n % STEM_COUNT;
+                                match n < STEM_COUNT {
+                                    true => !d.stems.muted[stem],
+                                    false => (0..STEM_COUNT)
+                                        .all(|s| d.stems.muted[s] == (s != stem)),
+                                }
+                            }
+                            PadMode::Sampler => {
+                                state.sampler.slots.get(n).is_some_and(|s| s.playing)
+                            }
+                        })
+                    }
+                    DeckTarget::PadMode(mode) => Some(surface.pad_mode[deck.index()] == mode),
                     DeckTarget::Play => Some(d.transport == Transport::Playing),
                     DeckTarget::Sync => Some(d.sync_lock),
                     DeckTarget::KeyLock => Some(d.key_lock),
@@ -435,6 +567,45 @@ impl Target {
 
 /// Tempo bend per jog step.
 const JOG_NUDGE: f32 = 0.002;
+/// Track time per jog step while scratching: a record at 45 rpm on a platter sending
+/// 512 steps a turn (as the DJ-505 does).
+const JOG_SCRATCH_SECONDS: f32 = (60.0 / 45.0) / 512.0;
+
+/// A learned pad, pressed or let go: what the on-screen pad does in the deck's pad
+/// mode. Modes the engine handles alone go straight there (no waiting for a frame);
+/// the rest, and presses the UI has a say in, go to the UI.
+fn press_pad(
+    deck: DeckId,
+    pad: usize,
+    pressed: bool,
+    surface: &Surface,
+    emit: &mut dyn FnMut(Command),
+    ui: &mut dyn FnMut(UiEvent),
+) {
+    let i = deck.index();
+    let mode = surface.pad_mode[i];
+    if surface.pads_to_ui[i] || matches!(mode, PadMode::Grid | PadMode::Sampler) {
+        ui(UiEvent::Pad { deck, pad, pressed });
+        return;
+    }
+    let action = match (mode, pressed) {
+        (PadMode::HotCue, true) => DeckAction::HotCuePress(pad),
+        (PadMode::HotCue, false) => DeckAction::HotCueRelease(pad),
+        (PadMode::Roll, true) => DeckAction::RollPress {
+            beats: ROLL_BEATS[pad % 8],
+        },
+        (PadMode::Roll, false) => DeckAction::RollRelease,
+        (PadMode::Jump, true) => DeckAction::BeatJump {
+            beats: JUMP_BEATS[pad % 8],
+        },
+        (PadMode::Stems, true) => match pad < STEM_COUNT {
+            true => DeckAction::ToggleStem(Stem::ALL[pad]),
+            false => DeckAction::SoloStem(Stem::ALL[(pad - STEM_COUNT) % STEM_COUNT]),
+        },
+        _ => return,
+    };
+    emit(Command::deck(deck, action));
+}
 
 /// Steps from a relative encoder. Controllers send either two's complement (1 = +1,
 /// 127 = −1) or centred on 64 (65 = +1, 63 = −1); the reading with the smaller step is
@@ -508,7 +679,9 @@ impl Learned {
         };
         for binding in file.bindings {
             match (binding.midi.parse(), binding.action.parse()) {
-                (Ok(input), Ok(target)) => learned.bind(input, target),
+                (Ok(input), Ok(target)) => {
+                    learned.bind(input, target);
+                }
                 (Err(err), _) | (_, Err(err)) => {
                     tracing::warn!("{}: skipping a binding: {err}", path.display())
                 }
@@ -519,11 +692,21 @@ impl Learned {
 
     /// Bind `input` to `target`, replacing what either was bound to before (one
     /// control per function and one function per control).
-    pub fn bind(&mut self, input: MidiInput, target: Target) {
+    ///
+    /// A jog is the exception: it keeps every control it was learned from, as a platter
+    /// sends a different CC when turned by its side (nudge) than by its top (scratch).
+    /// Returns whether anything changed.
+    pub fn bind(&mut self, input: MidiInput, target: Target) -> bool {
+        let binding = Binding { input, target };
+        if self.bindings.contains(&binding) {
+            return false;
+        }
+        let shared = target.takes_many_inputs();
         self.bindings
-            .retain(|b| b.input != input && b.target != target);
-        self.bindings.push(Binding { input, target });
+            .retain(|b| b.input != input && (shared || b.target != target));
+        self.bindings.push(binding);
         self.lit.clear();
+        true
     }
 
     pub fn clear(&mut self) {
@@ -566,6 +749,7 @@ impl Learned {
     pub fn on_message(
         &mut self,
         message: &MidiMessage<'_>,
+        surface: &mut Surface,
         emit: &mut dyn FnMut(Command),
         ui: &mut dyn FnMut(UiEvent),
     ) -> bool {
@@ -575,19 +759,24 @@ impl Learned {
         let Some(binding) = self.bindings.iter().find(|b| b.input == input) else {
             return false;
         };
-        binding.target.act(value, raw, emit, ui);
+        binding.target.act(value, raw, surface, emit, ui);
         true
     }
 
     /// Light the LEDs of learned buttons that have a state, by sending their note back
     /// (127 on, 0 off), which most controllers understand. Only changes are sent.
-    pub fn update_feedback(&mut self, state: &EngineSnapshot, send: &mut dyn FnMut(&[u8])) {
+    pub fn update_feedback(
+        &mut self,
+        state: &EngineSnapshot,
+        surface: &Surface,
+        send: &mut dyn FnMut(&[u8]),
+    ) {
         self.lit.resize(self.bindings.len(), None);
         for (binding, last) in self.bindings.iter().zip(self.lit.iter_mut()) {
             let MidiInput::Note { channel, note } = binding.input else {
                 continue;
             };
-            let Some(on) = binding.target.lit(state) else {
+            let Some(on) = binding.target.lit(state, surface) else {
                 continue;
             };
             if *last != Some(on) {
@@ -659,12 +848,140 @@ mod tests {
             .chain(GLOBAL_TARGETS.iter().map(|(_, t)| Target::Global(*t)))
             .collect();
         targets.push(Target::Deck(DeckId::B, DeckTarget::HotCue(7)));
+        targets.push(Target::Deck(DeckId::A, DeckTarget::Pad(0)));
+        targets.push(Target::Deck(DeckId::B, DeckTarget::Pad(7)));
+        for mode in PadMode::ALL {
+            targets.push(Target::Deck(DeckId::A, DeckTarget::PadMode(mode)));
+        }
         targets.push(Target::Global(GlobalTarget::SamplerPad(0)));
         for target in targets {
             assert_eq!(target.to_string().parse::<Target>(), Ok(target), "{target}");
         }
         assert!("deck C play".parse::<Target>().is_err());
         assert!("cc 17 1".parse::<MidiInput>().is_err());
+    }
+
+    /// Pressing a learned pad (note 1 0x40) through `learned`.
+    fn press(learned: &mut Learned, surface: &mut Surface, note: u8, down: bool) -> Fired {
+        let mut fired = Fired::default();
+        let bytes = match down {
+            true => [0x90, note, 127],
+            false => [0x80, note, 0],
+        };
+        learned.on_message(
+            &MidiMessage::parse(&bytes),
+            surface,
+            &mut |c| fired.commands.push(c),
+            &mut |e| fired.events.push(e),
+        );
+        fired
+    }
+
+    #[derive(Default)]
+    struct Fired {
+        commands: Vec<Command>,
+        events: Vec<UiEvent>,
+    }
+
+    #[test]
+    fn learned_pads_follow_the_pad_mode() {
+        let mut learned = Learned::default();
+        let mut surface = Surface::default();
+        let note = |note| MidiInput::Note { channel: 0, note };
+        let a = |t| Target::Deck(DeckId::A, t);
+        learned.bind(note(0x40), a(DeckTarget::Pad(5)));
+        learned.bind(note(0x10), a(DeckTarget::PadMode(PadMode::Roll)));
+        learned.bind(note(0x11), a(DeckTarget::PadMode(PadMode::Sampler)));
+        let deck = |action| Command::deck(DeckId::A, action);
+
+        let hot_cue = press(&mut learned, &mut surface, 0x40, true);
+        assert_eq!(hot_cue.commands, [deck(DeckAction::HotCuePress(5))]);
+
+        // The ROLL button switches the pads, and tells the screen.
+        let mode = press(&mut learned, &mut surface, 0x10, true);
+        assert_eq!(mode.events, [UiEvent::PadMode(DeckId::A, PadMode::Roll)]);
+        assert_eq!(surface.pad_mode[0], PadMode::Roll);
+        let roll = press(&mut learned, &mut surface, 0x40, true);
+        assert_eq!(roll.commands, [deck(DeckAction::RollPress { beats: 2.0 })]);
+        let roll = press(&mut learned, &mut surface, 0x40, false);
+        assert_eq!(roll.commands, [deck(DeckAction::RollRelease)]);
+
+        // The screen picked JUMP.
+        surface.pad_mode[0] = PadMode::Jump;
+        let jump = press(&mut learned, &mut surface, 0x40, true);
+        assert_eq!(jump.commands, [deck(DeckAction::BeatJump { beats: 2.0 })]);
+
+        // Sampler pads, and anything while DELETE is armed, go through the UI.
+        press(&mut learned, &mut surface, 0x11, true);
+        let sampler = press(&mut learned, &mut surface, 0x40, true);
+        assert!(sampler.commands.is_empty());
+        assert_eq!(
+            sampler.events,
+            [UiEvent::Pad {
+                deck: DeckId::A,
+                pad: 5,
+                pressed: true
+            }]
+        );
+        surface.pad_mode[0] = PadMode::HotCue;
+        surface.pads_to_ui[0] = true;
+        let armed = press(&mut learned, &mut surface, 0x40, true);
+        assert!(armed.commands.is_empty() && armed.events.len() == 1);
+    }
+
+    #[test]
+    fn a_touched_platter_scratches_and_an_untouched_one_nudges() {
+        let mut learned = Learned::default();
+        let mut surface = Surface::default();
+        let b = |t| Target::Deck(DeckId::B, t);
+        learned.bind(
+            MidiInput::Cc {
+                channel: 1,
+                control: 0x06,
+            },
+            b(DeckTarget::Jog),
+        );
+        learned.bind(
+            MidiInput::Note {
+                channel: 1,
+                note: 0x06,
+            },
+            b(DeckTarget::JogTouch),
+        );
+        let mut commands = Vec::new();
+        let mut send = |bytes: &[u8], surface: &mut Surface, commands: &mut Vec<Command>| {
+            learned.on_message(
+                &MidiMessage::parse(bytes),
+                surface,
+                &mut |c| commands.push(c),
+                &mut |_| {},
+            );
+        };
+        send(&[0xB1, 0x06, 66], &mut surface, &mut commands);
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::Deck {
+                deck: DeckId::B,
+                action: DeckAction::Nudge { .. }
+            }]
+        ));
+        commands.clear();
+        send(&[0x91, 0x06, 127], &mut surface, &mut commands);
+        send(&[0xB1, 0x06, 62], &mut surface, &mut commands);
+        send(&[0x81, 0x06, 0], &mut surface, &mut commands);
+        assert_eq!(commands.len(), 3, "{commands:?}");
+        assert_eq!(
+            commands[0],
+            Command::deck(DeckId::B, DeckAction::ScratchStart)
+        );
+        assert!(matches!(
+            commands[1],
+            Command::Deck {
+                deck: DeckId::B,
+                action: DeckAction::ScratchMove { seconds }
+            } if seconds < 0.0
+        ));
+        assert_eq!(commands[2], Command::deck(DeckId::B, DeckAction::ScratchEnd));
     }
 
     #[test]
@@ -709,8 +1026,10 @@ mod tests {
         let mut again = Learned::load(&folder, "DDJ-400:DDJ-400 MIDI 1 28:0");
         assert_eq!(again.bindings, learned.bindings);
         let mut commands = Vec::new();
+        let mut surface = Surface::default();
         let handled = again.on_message(
             &MidiMessage::parse(&[0xB0, 0x14, 127]),
+            &mut surface,
             &mut |c| commands.push(c),
             &mut |_| {},
         );
@@ -721,16 +1040,17 @@ mod tests {
         );
         assert!(!again.on_message(
             &MidiMessage::parse(&[0xB0, 0x13, 0]),
+            &mut surface,
             &mut |_| {},
             &mut |_| {}
         ));
         // The play LED follows the transport.
         let mut sent = Vec::new();
         let mut state = EngineSnapshot::default();
-        again.update_feedback(&state, &mut |b| sent.push(b.to_vec()));
+        again.update_feedback(&state, &surface, &mut |b| sent.push(b.to_vec()));
         state.decks[0].transport = Transport::Playing;
-        again.update_feedback(&state, &mut |b| sent.push(b.to_vec()));
-        again.update_feedback(&state, &mut |b| sent.push(b.to_vec()));
+        again.update_feedback(&state, &surface, &mut |b| sent.push(b.to_vec()));
+        again.update_feedback(&state, &surface, &mut |b| sent.push(b.to_vec()));
         assert_eq!(sent, [vec![0x90, 0x0B, 0], vec![0x90, 0x0B, 0x7F]]);
         let _ = std::fs::remove_dir_all(&folder);
     }
@@ -745,6 +1065,37 @@ mod tests {
         assert_eq!(
             file_name("DDJ-400:DDJ-400 MIDI 1 24:0"),
             "ddj-400-ddj-400-midi-1.toml"
+        );
+    }
+
+    #[test]
+    fn a_jog_keeps_both_the_side_and_the_top_of_the_platter() {
+        let mut learned = Learned::default();
+        let jog = Target::Deck(DeckId::B, DeckTarget::Jog);
+        let fader = Target::Deck(DeckId::B, DeckTarget::Fader);
+        let cc = |control| MidiInput::Cc {
+            channel: 1,
+            control,
+        };
+        assert!(learned.bind(cc(0x22), jog));
+        assert!(learned.bind(cc(0x21), jog));
+        // The same one again changes nothing (so turning it doesn't rewrite the file).
+        assert!(!learned.bind(cc(0x21), jog));
+        assert_eq!(learned.bindings.len(), 2);
+        // A control still drives one function: binding it elsewhere takes it off the jog.
+        learned.bind(cc(0x22), fader);
+        assert_eq!(
+            learned.bindings,
+            [
+                Binding {
+                    input: cc(0x21),
+                    target: jog
+                },
+                Binding {
+                    input: cc(0x22),
+                    target: fader
+                },
+            ]
         );
     }
 

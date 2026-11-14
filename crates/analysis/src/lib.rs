@@ -116,43 +116,86 @@ impl TrackAnalysis {
     }
 }
 
+/// Which of the slower analyses to run. The waveform and kick markers are always
+/// made (the decks draw them, and they are quick); the beatgrid (tempo) and the key
+/// can be left out when they are known already or not wanted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parts {
+    pub grid: bool,
+    pub key: bool,
+}
+
+impl Parts {
+    pub const ALL: Parts = Parts {
+        grid: true,
+        key: true,
+    };
+    /// Only what drawing a deck needs.
+    pub const DRAWING: Parts = Parts {
+        grid: false,
+        key: false,
+    };
+}
+
 /// Analyse frames given as interleaved-stereo pairs.
 pub fn analyze_frames(
     frames: impl IntoIterator<Item = (f32, f32)>,
     sample_rate: u32,
     expected_frames: u64,
 ) -> TrackAnalysis {
+    analyze_frames_with(frames, sample_rate, expected_frames, Parts::ALL)
+}
+
+/// [`analyze_frames`], running only the analyses in `parts`.
+pub fn analyze_frames_with(
+    frames: impl IntoIterator<Item = (f32, f32)>,
+    sample_rate: u32,
+    expected_frames: u64,
+    parts: Parts,
+) -> TrackAnalysis {
     let mut waveform = WaveformBuilder::new(sample_rate, expected_frames);
     let mut kicks = KickDetector::new(sample_rate, expected_frames);
-    let mut key = KeyDetector::new(sample_rate);
-    let mut onsets = tempo::OnsetAnalyser::new(sample_rate, expected_frames);
+    let mut key = parts.key.then(|| KeyDetector::new(sample_rate));
+    let mut onsets = parts
+        .grid
+        .then(|| tempo::OnsetAnalyser::new(sample_rate, expected_frames));
     for (left, right) in frames {
         waveform.push(left, right);
         kicks.push(left, right);
-        key.push(left, right);
-        onsets.push(left, right);
+        if let Some(key) = &mut key {
+            key.push(left, right);
+        }
+        if let Some(onsets) = &mut onsets {
+            onsets.push(left, right);
+        }
     }
     let waveform = waveform.finish();
     let kicks = kicks.finish();
-    let onsets = onsets.finish();
+    let grid = onsets.and_then(|onsets| tempo::estimate(&onsets.finish(), &kicks, sample_rate));
     TrackAnalysis {
         version: ANALYSIS_VERSION,
         sample_rate,
         frames: waveform.frames,
         waveform: Arc::new(waveform),
-        grid: tempo::estimate(&onsets, &kicks, sample_rate),
-        key: key.finish(),
+        grid,
+        key: key.and_then(KeyDetector::finish),
         kicks,
     }
 }
 
 /// Analyse the decoded part of `track` (all of it once loading has finished).
 pub fn analyze(track: &Track) -> TrackAnalysis {
+    analyze_with(track, Parts::ALL)
+}
+
+/// [`analyze`], running only the analyses in `parts`.
+pub fn analyze_with(track: &Track, parts: Parts) -> TrackAnalysis {
     let frames = track.ready_frames();
-    analyze_frames(
+    analyze_frames_with(
         (0..frames).map(|i| track.frame_unchecked_ready(i)),
         track.sample_rate(),
         frames,
+        parts,
     )
 }
 
@@ -208,5 +251,10 @@ mod tests {
         let a = analyze(&track);
         assert_eq!(a.frames, 48_000);
         assert_eq!(a.kicks.len(), truth.len());
+        // Leaving out the slow parts keeps the waveform and kicks.
+        let quick = analyze_with(&track, Parts::DRAWING);
+        assert_eq!(quick.waveform, a.waveform);
+        assert_eq!(quick.kicks, a.kicks);
+        assert!(quick.grid.is_none() && quick.key.is_none());
     }
 }

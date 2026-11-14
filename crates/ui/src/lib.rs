@@ -69,6 +69,11 @@ pub enum Input {
         x: f32,
         y: f32,
     },
+    /// The right mouse button went down (for context menus), in physical pixels.
+    SecondaryDown {
+        x: f32,
+        y: f32,
+    },
     /// Text typed (with case, shifted symbols and so on), sent after the key's
     /// [`Input::KeyDown`]. For text fields; shortcuts should use `KeyDown`.
     Text(String),
@@ -111,6 +116,12 @@ pub trait Delegate {
 #[derive(Debug, Clone)]
 pub struct WindowConfig {
     pub title: String,
+    /// Application id: the Wayland app_id and X11 WM_CLASS, which desktops use to
+    /// match the window to its launcher and icon.
+    pub app_id: String,
+    /// Window icon, square RGBA (`size` × `size`). Shown on X11 and Windows; Wayland
+    /// and macOS take the icon from the desktop file or app bundle instead.
+    pub icon: Option<(Vec<u8>, u32)>,
     /// Logical size of the window at startup.
     pub width: u32,
     pub height: u32,
@@ -123,6 +134,8 @@ impl Default for WindowConfig {
     fn default() -> Self {
         Self {
             title: "DJ".to_string(),
+            app_id: "dj".to_string(),
+            icon: None,
             // The target 7" panel.
             width: 1280,
             height: 800,
@@ -215,6 +228,20 @@ impl<D: Delegate> App<D> {
             ))
             .with_min_inner_size(winit::dpi::LogicalSize::new(MIN_WINDOW.0, MIN_WINDOW.1))
             .with_resizable(true);
+        if let Some((rgba, size)) = &self.config.icon {
+            match winit::window::Icon::from_rgba(rgba.clone(), *size, *size) {
+                Ok(icon) => attributes = attributes.with_window_icon(Some(icon)),
+                Err(err) => tracing::warn!("bad window icon: {err}"),
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+        {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            use winit::platform::x11::WindowAttributesExtX11;
+            let id = self.config.app_id.as_str();
+            attributes = WindowAttributesExtWayland::with_name(attributes, id, id);
+            attributes = WindowAttributesExtX11::with_name(attributes, id, id);
+        }
         if self.config.fullscreen {
             attributes =
                 attributes.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
@@ -304,6 +331,14 @@ impl<D: Delegate> ApplicationHandler for App<D> {
                     ElementState::Released => Input::PointerUp { x, y },
                 };
                 self.send(event_loop, input);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                let (x, y) = self.cursor;
+                self.send(event_loop, Input::SecondaryDown { x, y });
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {

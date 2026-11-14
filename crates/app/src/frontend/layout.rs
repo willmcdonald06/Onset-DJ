@@ -1,4 +1,6 @@
-//! Where everything goes, in physical pixels.
+//! Where everything goes, in physical pixels, for each [`DisplayMode`].
+//!
+//! Classic (the default):
 //!
 //! ```text
 //! ┌──────────────────────── top bar ────────────────────────┐
@@ -12,11 +14,16 @@
 //! └─────────────────────────────────────────────────────────┘
 //! ```
 //!
-//! The waveforms always span the whole window, one above the other, sharing a centre
-//! playhead. The browser takes what is left.
+//! Vertical: deck A panel, then the two waveforms running top to bottom with the
+//! transients between them, then deck B; the mixer sits beside the browser.
+//!
+//! Browse: slim full-width waveforms, a strip per deck (title, tempo, key, time,
+//! overview) and a tall browser; no deck panels or mixer.
 
 use dj_engine::DeckId;
 use dj_ui::FrameSize;
+
+use crate::settings::DisplayMode;
 
 /// A rectangle in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -119,15 +126,17 @@ impl Area {
 }
 
 pub struct Layout {
+    pub mode: DisplayMode,
     pub width: f32,
     pub height: f32,
     pub top_bar: Area,
-    /// Scrolling waveforms, deck A above deck B.
+    /// Scrolling waveforms: deck A above deck B, or left of it when vertical.
     pub waveforms: [Area; 2],
     /// Between the waveforms: both decks' transient markers.
     pub transients: Area,
-    /// Deck panels: A left of the mixer, B right of it.
+    /// Deck panels: A left, B right. In browse mode, slim strips.
     pub decks: [Area; 2],
+    /// Zero-sized in browse mode.
     pub mixer: Area,
     pub browser: Area,
 }
@@ -138,38 +147,94 @@ const TRANSIENTS: f32 = 40.0;
 const DECK_PANEL: f32 = 262.0;
 const MIXER_WIDTH: f32 = 292.0;
 const GAP: f32 = 6.0;
+/// Browse mode: the deck strips and the slimmer waveforms and transient strip.
+const DECK_STRIP: f32 = 96.0;
+const BROWSE_WAVE: f32 = 64.0;
+const BROWSE_TRANSIENTS: f32 = 26.0;
+/// Vertical mode: the strip between the waveforms, and the narrowest deck panel
+/// (beside the waveforms) before they give way.
+const VERTICAL_TRANSIENTS: f32 = 30.0;
+const VERTICAL_DECK_WIDTH: f32 = 482.0;
 
 impl Layout {
-    pub fn new(size: FrameSize) -> Self {
+    pub fn new(size: FrameSize, mode: DisplayMode) -> Self {
         let s = size.scale;
         let width = size.width as f32;
         let height = size.height as f32;
         let gap = GAP * s;
         let window = Area::new(0.0, 0.0, width, height);
-
         let (top_bar, rest) = window.split_top(TOP_BAR * s, 0.0);
-        // Waveforms grow with the window, within limits; the browser gets the rest.
-        let wave_h = (height * 0.14).clamp(80.0 * s, 210.0 * s);
-        let (wave_a, rest) = rest.split_top(wave_h, 0.0);
-        let (transients, rest) = rest.split_top(TRANSIENTS * s, 0.0);
-        let (wave_b, rest) = rest.split_top(wave_h, gap);
-        let (decks_row, rest) = rest.inset_x(gap).split_top(DECK_PANEL * s, gap);
-        let browser = Area::new(rest.x, rest.y, rest.width, (rest.height - gap).max(0.0));
-
-        let mixer_w = MIXER_WIDTH * s;
-        let deck_w = (decks_row.width - mixer_w - 2.0 * gap) / 2.0;
-        let (deck_a, rest) = decks_row.split_left(deck_w, gap);
-        let (mixer, deck_b) = rest.split_left(mixer_w, gap);
-        Self {
+        let mut layout = Self {
+            mode,
             width,
             height,
             top_bar,
-            waveforms: [wave_a, wave_b],
-            transients,
-            decks: [deck_a, deck_b],
-            mixer,
-            browser,
+            waveforms: [Area::new(0.0, 0.0, 0.0, 0.0); 2],
+            transients: Area::new(0.0, 0.0, 0.0, 0.0),
+            decks: [Area::new(0.0, 0.0, 0.0, 0.0); 2],
+            mixer: Area::new(0.0, 0.0, 0.0, 0.0),
+            browser: Area::new(0.0, 0.0, 0.0, 0.0),
+        };
+        match mode {
+            DisplayMode::Classic => {
+                // Waveforms grow with the window, within limits; the browser gets the
+                // rest.
+                let wave_h = (height * 0.125).clamp(72.0 * s, 190.0 * s);
+                let (wave_a, rest) = rest.split_top(wave_h, 0.0);
+                let (transients, rest) = rest.split_top(TRANSIENTS * s, 0.0);
+                let (wave_b, rest) = rest.split_top(wave_h, gap);
+                let (decks_row, rest) = rest.inset_x(gap).split_top(DECK_PANEL * s, gap);
+                layout.browser =
+                    Area::new(rest.x, rest.y, rest.width, (rest.height - gap).max(0.0));
+                let mixer_w = MIXER_WIDTH * s;
+                let deck_w = (decks_row.width - mixer_w - 2.0 * gap) / 2.0;
+                let (deck_a, rest) = decks_row.split_left(deck_w, gap);
+                let (mixer, deck_b) = rest.split_left(mixer_w, gap);
+                layout.waveforms = [wave_a, wave_b];
+                layout.transients = transients;
+                layout.decks = [deck_a, deck_b];
+                layout.mixer = mixer;
+            }
+            DisplayMode::Vertical => {
+                let rest = Area::new(rest.x, rest.y + gap, rest.width, rest.height - gap);
+                let main_h = (rest.height * 0.56).max(DECK_PANEL * s);
+                let (main, rest) = rest.inset_x(gap).split_top(main_h, gap);
+                // The deck panels keep the width their controls need (as in the
+                // classic layout); the waveforms get the rest, up to 40% of it.
+                let waves_w = (main.width - 2.0 * gap - 2.0 * VERTICAL_DECK_WIDTH * s)
+                    .clamp(220.0 * s, main.width * 0.4);
+                let deck_w = (main.width - waves_w - 2.0 * gap) / 2.0;
+                let (deck_a, rest_main) = main.split_left(deck_w, gap);
+                let (waves, deck_b) = rest_main.split_left(waves_w, gap);
+                let strip_w = VERTICAL_TRANSIENTS * s;
+                let wave_w = (waves.width - strip_w) / 2.0;
+                let (wave_a, waves) = waves.split_left(wave_w, 0.0);
+                let (transients, wave_b) = waves.split_left(strip_w, 0.0);
+                let bottom = Area::new(rest.x, rest.y, rest.width, (rest.height - gap).max(0.0));
+                let (mixer, browser) = bottom.split_right(MIXER_WIDTH * s, gap);
+                layout.waveforms = [wave_a, wave_b];
+                layout.transients = transients;
+                layout.decks = [deck_a, deck_b];
+                layout.mixer = mixer;
+                layout.browser = browser;
+            }
+            DisplayMode::Browse => {
+                let (wave_a, rest) = rest.split_top(BROWSE_WAVE * s, 0.0);
+                let (transients, rest) = rest.split_top(BROWSE_TRANSIENTS * s, 0.0);
+                let (wave_b, rest) = rest.split_top(BROWSE_WAVE * s, gap);
+                let (strips, rest) = rest.inset_x(gap).split_top(DECK_STRIP * s, gap);
+                let mut columns = strips.columns(2, gap);
+                let deck_a = columns.next().unwrap_or(strips);
+                let deck_b = columns.next().unwrap_or(strips);
+                layout.waveforms = [wave_a, wave_b];
+                layout.transients = transients;
+                layout.decks = [deck_a, deck_b];
+                layout.mixer = Area::new(strips.centre_x(), strips.y, 0.0, 0.0);
+                layout.browser =
+                    Area::new(rest.x, rest.y, rest.width, (rest.height - gap).max(0.0));
+            }
         }
+        layout
     }
 
     pub fn deck(&self, deck: DeckId) -> Area {
@@ -178,6 +243,24 @@ impl Layout {
 
     pub fn waveform(&self, deck: DeckId) -> Area {
         self.waveforms[deck.index()]
+    }
+
+    /// Whether the waveforms run top to bottom.
+    pub fn vertical(&self) -> bool {
+        self.mode == DisplayMode::Vertical
+    }
+
+    /// Whether the full deck panels and the mixer are shown.
+    pub fn full_decks(&self) -> bool {
+        self.mode != DisplayMode::Browse
+    }
+
+    /// Pixels along a waveform's time axis.
+    pub fn wave_length(&self) -> f32 {
+        match self.vertical() {
+            true => self.waveforms[0].height,
+            false => self.waveforms[0].width,
+        }
     }
 }
 
@@ -199,11 +282,14 @@ mod tests {
 
     #[test]
     fn layout_fits_the_target_panel_without_overlaps() {
-        let layout = Layout::new(FrameSize {
-            width: 1280,
-            height: 800,
-            scale: 1.0,
-        });
+        let layout = Layout::new(
+            FrameSize {
+                width: 1280,
+                height: 800,
+                scale: 1.0,
+            },
+            DisplayMode::Classic,
+        );
         let order = [
             layout.top_bar,
             layout.waveforms[0],
@@ -222,6 +308,53 @@ mod tests {
         assert!(layout.decks[1].right() <= 1280.0);
         // The waveforms span the window.
         assert_eq!(layout.waveforms[0].width, 1280.0);
+    }
+
+    #[test]
+    fn every_mode_fits_without_overlaps() {
+        for size in [(1280, 800), (1920, 1080), (1024, 600)] {
+            for mode in DisplayMode::ALL {
+                let layout = Layout::new(
+                    FrameSize {
+                        width: size.0,
+                        height: size.1,
+                        scale: 1.0,
+                    },
+                    mode,
+                );
+                let (w, h) = (size.0 as f32, size.1 as f32);
+                let mut areas = vec![
+                    layout.waveforms[0],
+                    layout.waveforms[1],
+                    layout.transients,
+                    layout.decks[0],
+                    layout.decks[1],
+                    layout.browser,
+                ];
+                if layout.full_decks() {
+                    areas.push(layout.mixer);
+                }
+                for (i, a) in areas.iter().enumerate() {
+                    assert!(
+                        a.width > 0.0 && a.height > 0.0,
+                        "{mode:?} {size:?} {i}: {a:?}"
+                    );
+                    assert!(
+                        a.right() <= w + 0.01 && a.bottom() <= h + 0.01,
+                        "{mode:?} {a:?}"
+                    );
+                    assert!(a.y >= layout.top_bar.bottom() - 0.01, "{mode:?} {a:?}");
+                    for b in &areas[i + 1..] {
+                        let apart = a.right() <= b.x + 0.01
+                            || b.right() <= a.x + 0.01
+                            || a.bottom() <= b.y + 0.01
+                            || b.bottom() <= a.y + 0.01;
+                        assert!(apart, "{mode:?} {size:?}: {a:?} overlaps {b:?}");
+                    }
+                }
+                assert!(layout.browser.height > 150.0, "{mode:?} {size:?}");
+            }
+        }
     }
 
     #[test]

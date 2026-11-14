@@ -4,7 +4,9 @@
 //! [`Theme::dark`] (the default: dark, low-contrast surfaces, colour kept for what
 //! matters), [`Theme::contrast`] and [`Theme::daylight`] (a light UI for bright rooms,
 //! with dark waveform lanes so waveforms stay readable). Users add their own as TOML in
-//! the themes folder (see [`Theme::from_toml`]).
+//! the themes folder (see [`Theme::from_toml`]). Popular editor colour schemes
+//! (Gruvbox, Catppuccin, Everforest, Nord, Dracula, Tokyo Night, Solarized, Rosé Pine)
+//! are built in too, made from their palettes.
 
 use std::cell::Cell;
 
@@ -89,14 +91,128 @@ theme_colors! {
 
 impl Theme {
     /// The built-in themes' names, in the order the settings offer them.
-    pub const BUILT_IN: [&'static str; 3] = ["dark", "contrast", "daylight"];
+    pub const BUILT_IN: [&'static str; 13] = [
+        "dark",
+        "contrast",
+        "daylight",
+        "gruvbox",
+        "gruvbox-light",
+        "catppuccin-mocha",
+        "catppuccin-latte",
+        "everforest",
+        "nord",
+        "dracula",
+        "tokyo-night",
+        "solarized-dark",
+        "rose-pine",
+    ];
 
     pub fn built_in(name: &str) -> Option<Self> {
-        match name {
-            "dark" => Some(Self::dark()),
-            "contrast" => Some(Self::contrast()),
-            "daylight" => Some(Self::daylight()),
-            _ => None,
+        let theme = match name {
+            "dark" => Self::dark(),
+            "contrast" => Self::contrast(),
+            "daylight" => Self::daylight(),
+            name => {
+                let palette = PALETTES.iter().find(|p| p.name == name).or(match name {
+                    // The family names alone pick their dark flavour.
+                    "catppuccin" => PALETTES.iter().find(|p| p.name == "catppuccin-mocha"),
+                    "solarized" => PALETTES.iter().find(|p| p.name == "solarized-dark"),
+                    _ => None,
+                })?;
+                Self::from_palette(palette)
+            }
+        };
+        Some(theme)
+    }
+
+    /// A theme from an editor colour scheme's palette.
+    fn from_palette(p: &Palette) -> Self {
+        let c = |hex: &str| parse_hex(hex).unwrap_or(Color::rgb(1.0, 0.0, 1.0));
+        let (background, panel, raised, well, line) = (
+            c(p.background),
+            c(p.panel),
+            c(p.raised),
+            c(p.well),
+            c(p.line),
+        );
+        let (dim, soft, text, bright) = (c(p.dim), c(p.soft), c(p.text), c(p.bright));
+        let [red, orange, yellow, green, aqua, blue, purple, pink] = p.accents.map(c);
+        let base = Self::dark();
+        // Lanes stay dark on light themes, so waveforms keep their contrast; what is
+        // drawn on them (grid, playhead) then keeps the dark theme's light colours.
+        let on_lane = |own: Color, dark: Color| match p.dark {
+            true => own,
+            false => dark,
+        };
+        Self {
+            name: p.name.to_string(),
+            background,
+            panel,
+            panel_top: mix(panel, raised, 0.5),
+            well,
+            line,
+            lane: c(p.lane),
+            button_top: raised,
+            button_bottom: mix(panel, raised, 0.35),
+            button_held: line,
+            text,
+            strong_text: bright,
+            soft_text: soft,
+            dim_text: dim,
+            play: green,
+            cue: orange,
+            loops: aqua,
+            danger: red,
+            warning: yellow,
+            playhead: on_lane(bright, base.playhead),
+            selected_row: mix(panel, blue, 0.3),
+            row_stripe: text.with_alpha(0.025),
+            key_lock: blue,
+            filter: purple,
+            echo: blue,
+            meter_low: green,
+            meter_high: red,
+            popup: raised,
+            popup_bottom: panel,
+            scrim: match p.dark {
+                true => Color::rgba(0.0, 0.0, 0.0, 0.6),
+                false => Color::rgba(0.0, 0.0, 0.0, 0.3),
+            },
+            learn_bar: mix(panel, yellow, 0.2),
+            learn_bar_bottom: mix(panel, yellow, 0.1),
+            knob_top: match p.dark {
+                true => line,
+                false => bright_of(raised),
+            },
+            knob_bottom: match p.dark {
+                true => panel,
+                false => line,
+            },
+            fader_top: match p.dark {
+                true => soft,
+                false => bright_of(raised),
+            },
+            fader_bottom: match p.dark {
+                true => line,
+                false => soft,
+            },
+            bar_line: on_lane(bright.with_alpha(0.6), base.bar_line),
+            beat_tick: on_lane(soft.with_alpha(0.85), base.beat_tick),
+            bar_number: on_lane(text, base.bar_number),
+            slip_marker: base.slip_marker,
+            played_shade: base.played_shade,
+            histogram: mix(panel, blue, 0.5),
+            ink_dark: match p.dark {
+                true => background,
+                false => text,
+            },
+            ink_light: match p.dark {
+                true => bright,
+                false => raised,
+            },
+            decks: [blue, orange],
+            hot_cues: [red, orange, yellow, green, aqua, blue, purple, pink],
+            stems: [green, yellow, red, aqua],
         }
     }
 
@@ -335,6 +451,213 @@ impl Theme {
         ));
         out
     }
+}
+
+/// An editor colour scheme, as sRGB hex: surfaces from the window background up,
+/// text from dim to bright, and eight accents.
+struct Palette {
+    name: &'static str,
+    dark: bool,
+    background: &'static str,
+    panel: &'static str,
+    raised: &'static str,
+    well: &'static str,
+    line: &'static str,
+    lane: &'static str,
+    dim: &'static str,
+    soft: &'static str,
+    text: &'static str,
+    bright: &'static str,
+    /// Red, orange, yellow, green, aqua, blue, purple, pink.
+    accents: [&'static str; 8],
+}
+
+const PALETTES: [Palette; 10] = [
+    Palette {
+        name: "gruvbox",
+        dark: true,
+        background: "#1d2021",
+        panel: "#282828",
+        raised: "#3c3836",
+        well: "#1d2021",
+        line: "#504945",
+        lane: "#161819",
+        dim: "#665c54",
+        soft: "#a89984",
+        text: "#ebdbb2",
+        bright: "#fbf1c7",
+        accents: [
+            "#fb4934", "#fe8019", "#fabd2f", "#b8bb26", "#8ec07c", "#83a598", "#d3869b", "#f28fad",
+        ],
+    },
+    Palette {
+        name: "gruvbox-light",
+        dark: false,
+        background: "#d5c4a1",
+        panel: "#f2e5bc",
+        raised: "#fbf1c7",
+        well: "#ebdbb2",
+        line: "#bdae93",
+        lane: "#1d2021",
+        dim: "#a89984",
+        soft: "#665c54",
+        text: "#3c3836",
+        bright: "#282828",
+        accents: [
+            "#9d0006", "#af3a03", "#b57614", "#79740e", "#427b58", "#076678", "#8f3f71", "#b16286",
+        ],
+    },
+    Palette {
+        name: "catppuccin-mocha",
+        dark: true,
+        background: "#11111b",
+        panel: "#1e1e2e",
+        raised: "#313244",
+        well: "#181825",
+        line: "#45475a",
+        lane: "#11111b",
+        dim: "#6c7086",
+        soft: "#a6adc8",
+        text: "#cdd6f4",
+        bright: "#f5f7ff",
+        accents: [
+            "#f38ba8", "#fab387", "#f9e2af", "#a6e3a1", "#94e2d5", "#89b4fa", "#cba6f7", "#f5c2e7",
+        ],
+    },
+    Palette {
+        name: "catppuccin-latte",
+        dark: false,
+        background: "#ccd0da",
+        panel: "#e6e9ef",
+        raised: "#eff1f5",
+        well: "#dce0e8",
+        line: "#bcc0cc",
+        lane: "#1e1e2e",
+        dim: "#9ca0b0",
+        soft: "#6c6f85",
+        text: "#4c4f69",
+        bright: "#2c2e40",
+        accents: [
+            "#d20f39", "#fe640b", "#df8e1d", "#40a02b", "#179299", "#1e66f5", "#8839ef", "#ea76cb",
+        ],
+    },
+    Palette {
+        name: "everforest",
+        dark: true,
+        background: "#232a2e",
+        panel: "#2d353b",
+        raised: "#3d484d",
+        well: "#272e33",
+        line: "#475258",
+        lane: "#1e2326",
+        dim: "#7a8478",
+        soft: "#9da9a0",
+        text: "#d3c6aa",
+        bright: "#e8e0cc",
+        accents: [
+            "#e67e80", "#e69875", "#dbbc7f", "#a7c080", "#83c092", "#7fbbb3", "#d699b6", "#e5a4c4",
+        ],
+    },
+    Palette {
+        name: "nord",
+        dark: true,
+        background: "#242933",
+        panel: "#2e3440",
+        raised: "#3b4252",
+        well: "#272c36",
+        line: "#4c566a",
+        lane: "#1f232b",
+        dim: "#616e88",
+        soft: "#9aa5b8",
+        text: "#d8dee9",
+        bright: "#eceff4",
+        accents: [
+            "#bf616a", "#d08770", "#ebcb8b", "#a3be8c", "#8fbcbb", "#81a1c1", "#b48ead", "#c895bf",
+        ],
+    },
+    Palette {
+        name: "dracula",
+        dark: true,
+        background: "#191a21",
+        panel: "#282a36",
+        raised: "#343746",
+        well: "#21222c",
+        line: "#44475a",
+        lane: "#16171d",
+        dim: "#6272a4",
+        soft: "#a4abcb",
+        text: "#f8f8f2",
+        bright: "#ffffff",
+        accents: [
+            "#ff5555", "#ffb86c", "#f1fa8c", "#50fa7b", "#8be9fd", "#6c9bf5", "#bd93f9", "#ff79c6",
+        ],
+    },
+    Palette {
+        name: "tokyo-night",
+        dark: true,
+        background: "#16161e",
+        panel: "#1a1b26",
+        raised: "#292e42",
+        well: "#16161e",
+        line: "#3b4261",
+        lane: "#13131a",
+        dim: "#565f89",
+        soft: "#a9b1d6",
+        text: "#c0caf5",
+        bright: "#e0e6ff",
+        accents: [
+            "#f7768e", "#ff9e64", "#e0af68", "#9ece6a", "#73daca", "#7aa2f7", "#bb9af7", "#f4a6d7",
+        ],
+    },
+    Palette {
+        name: "solarized-dark",
+        dark: true,
+        background: "#00212b",
+        panel: "#002b36",
+        raised: "#073642",
+        well: "#00252f",
+        line: "#0f4654",
+        lane: "#001b23",
+        dim: "#586e75",
+        soft: "#839496",
+        text: "#93a1a1",
+        bright: "#eee8d5",
+        accents: [
+            "#dc322f", "#cb4b16", "#b58900", "#859900", "#2aa198", "#268bd2", "#6c71c4", "#d33682",
+        ],
+    },
+    Palette {
+        name: "rose-pine",
+        dark: true,
+        background: "#13111d",
+        panel: "#191724",
+        raised: "#26233a",
+        well: "#1f1d2e",
+        line: "#403d52",
+        lane: "#110f19",
+        dim: "#6e6a86",
+        soft: "#908caa",
+        text: "#e0def4",
+        bright: "#f4f2ff",
+        accents: [
+            "#eb6f92", "#ea9a97", "#f6c177", "#8fbf9f", "#9ccfd8", "#3e8fb0", "#c4a7e7", "#ebbcba",
+        ],
+    },
+];
+
+/// `a` moved `t` of the way to `b` (in linear light).
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color::rgba(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
+}
+
+/// A lighter version of a light surface, for raised caps.
+fn bright_of(color: Color) -> Color {
+    mix(color, Color::rgb(1.0, 1.0, 1.0), 0.5)
 }
 
 /// `#rrggbb` or `#rrggbbaa` in sRGB, as a linear colour.

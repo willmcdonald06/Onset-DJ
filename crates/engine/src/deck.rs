@@ -39,6 +39,9 @@ pub const RAMP_SECONDS: f32 = 0.004;
 pub const NUDGE_DECAY_SECONDS: f32 = 0.1;
 /// Largest rate offset a nudge can build up.
 pub const NUDGE_MAX: f32 = 0.3;
+/// A nudge smaller than this has died away: what is left moves the track by
+/// microseconds.
+const NUDGE_SETTLED: f32 = 1e-4;
 /// Frames rendered between checks for pending jumps and rate changes.
 pub const SUB_BLOCK: usize = 64;
 /// How closely a scratch follows the hand: the playhead chases the platter with this
@@ -712,6 +715,11 @@ impl Deck {
         self.transport.is_moving()
     }
 
+    /// Whether a loop is playing (or will, once the deck plays).
+    pub fn loop_active(&self) -> bool {
+        self.loop_active
+    }
+
     pub fn has_track(&self) -> bool {
         self.track.is_some()
     }
@@ -721,6 +729,12 @@ impl Deck {
     }
 
     /// The frame being heard, or about to be once a pending jump lands.
+    /// Whether the user is moving the deck by hand (nudging or scratching), so sync
+    /// should leave its phase alone.
+    pub fn is_adjusting(&self) -> bool {
+        self.nudge.abs() > NUDGE_SETTLED || self.scratch.is_some()
+    }
+
     pub fn target_position(&self) -> f64 {
         self.pending_seek.unwrap_or(self.position)
     }
@@ -890,6 +904,7 @@ impl Deck {
         }
 
         self.keep_in_loop();
+        let before = self.position;
         let rate = match (self.scratching, self.scratch) {
             // Chase the hand: the speed that closes the gap in the smoothing time.
             (true, Some(target)) => {
@@ -909,6 +924,13 @@ impl Deck {
             false => self.read_varispeed(&mut left[..n], &mut right[..n], rate),
         };
         if self.scratching {
+            // The hand's position wraps with the playhead: a scratch past the end of a
+            // loop carries on from its start, rather than leaving the target behind
+            // past the end for the playhead to chase round and round.
+            let wrapped = (self.position - before) - advance;
+            if let Some(target) = &mut self.scratch {
+                *target += wrapped;
+            }
             let max = self.block_len.saturating_sub(1) as f64;
             self.position = self.position.clamp(0.0, max);
             // The stretcher's input is stale once the hand has moved the track.
@@ -2129,6 +2151,48 @@ mod tests {
                     false => assert_eq!(moved, 0, "{what}"),
                 }
                 assert!(!deck.snapshot().scratching);
+            }
+        }
+    }
+
+    /// Scratching past the end of a loop carries on from its start, and once the hand
+    /// stops, the record stops: it doesn't keep spinning round the loop by itself.
+    #[test]
+    fn scratching_past_a_loop_end_stops_with_the_hand() {
+        for key_lock in [false, true] {
+            for playing in [false, true] {
+                let what = format!("key lock {key_lock}, playing {playing}");
+                let mut deck = new_deck(key_lock);
+                deck.load(Some(ramp_track(400_000)));
+                deck.apply(DeckAction::SetBeatGrid {
+                    track: TrackId(7),
+                    grid: Some(BeatGrid::from_bpm(120.0, 0.0, SR)),
+                });
+                deck.apply(DeckAction::SeekBy { seconds: 1.0 });
+                if playing {
+                    deck.apply(DeckAction::PlayPause);
+                }
+                run(&mut deck, 1_000);
+                deck.apply(DeckAction::AutoLoop { beats: 1.0 });
+                let region = deck.snapshot().loop_region.unwrap();
+                deck.apply(DeckAction::ScratchStart);
+                run(&mut deck, 4_800);
+                // Forward 0.75 s: further than the half-second loop.
+                scratch_for(&mut deck, 0.75, SR as usize * 3 / 4);
+                // Hand held still: the playhead settles and stays, inside the loop.
+                run(&mut deck, 4_800);
+                let held = deck.snapshot().position;
+                let seen = positions(&mut deck, 48_000);
+                assert!(
+                    seen.iter().all(|&p| p.abs_diff(held) < 50),
+                    "{what}: kept moving from {held}: {:?}",
+                    &seen[..8]
+                );
+                assert!(
+                    (held as f64) >= region.start - 1.0 && (held as f64) < region.end + 1.0,
+                    "{what}: left the loop {region:?} at {held}"
+                );
+                deck.apply(DeckAction::ScratchEnd);
             }
         }
     }

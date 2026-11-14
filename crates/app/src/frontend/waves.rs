@@ -19,7 +19,8 @@ pub struct WaveLook {
     /// Frames per pixel at 1:1 tempo.
     pub base_fpp: f64,
     pub style: WaveformStyle,
-    /// Where bar lines run on to: the middle of the transient strip.
+    /// Where bar lines run on to: the middle of the transient strip (a height, or
+    /// across when the waveforms are vertical).
     pub grid_to: f32,
 }
 
@@ -97,6 +98,7 @@ impl Painter {
                 frames_per_pixel: fpp,
                 brightness,
                 style,
+                vertical: false,
             });
         }
         self.hit(area, Control::Waveform(deck, fpp));
@@ -371,6 +373,7 @@ impl Painter {
                 frames_per_pixel: d.length as f64 / area.width as f64,
                 brightness: 0.9,
                 style,
+                vertical: false,
             }),
             // Until the analysis lands, show decoding progress.
             None => self.fill(
@@ -441,7 +444,244 @@ impl Painter {
     }
 }
 
-/// The track frame at the left edge of a scrolling view `width` pixels wide, and its
+impl Painter {
+    /// One deck's waveform running top to bottom: later audio higher up, scrolling
+    /// down past the playhead across the middle. Otherwise as [`Painter::scrolling`].
+    pub fn scrolling_vertical(
+        &mut self,
+        deck: DeckId,
+        area: Area,
+        d: &DeckSnapshot,
+        analysis: Option<&TrackAnalysis>,
+        look: &WaveLook,
+    ) {
+        let WaveLook {
+            base_fpp,
+            style,
+            grid_to,
+        } = *look;
+        self.fill(area, th().lane);
+        self.fill(
+            Area::new(area.centre_x(), area.y, self.px(1.0), area.height),
+            th().line,
+        );
+        let color = th().decks[deck.index()];
+        let tab = Area::new(area.x, area.y, area.width, self.px(3.0));
+        self.overlay_fill(tab, color);
+        let chip = Area::new(
+            area.x + self.px(6.0),
+            area.y + self.px(8.0),
+            self.px(18.0),
+            self.px(16.0),
+        );
+        self.overlay(
+            Rect::new(
+                chip.x,
+                chip.y,
+                chip.width,
+                chip.height,
+                color.with_alpha(0.9),
+            )
+            .rounded(self.px(3.0)),
+        );
+        self.bold(chip, deck_letter(deck), 10.0, ink_on(color), Align::Center);
+
+        let Some(analysis) = analysis else {
+            let message = match d.track {
+                Some(_) => "Analysing…",
+                None => "Empty",
+            };
+            self.label(area, message, 11.0, th().dim_text, Align::Center);
+            return;
+        };
+        // `start` is the frame at the bottom edge.
+        let (start, fpp) = view_window(d, area.height, base_fpp);
+        let end = start + area.height as f64 * fpp;
+        // Played audio (below the playhead) dimmed.
+        let half = (area.height / 2.0).round();
+        for (y, height, from, brightness) in [
+            (area.y, area.height - half, half, 1.0),
+            (area.y + area.height - half, half, 0.0, PLAYED_BRIGHTNESS),
+        ] {
+            self.scene.waveforms.push(WaveformView {
+                data: Arc::clone(&analysis.waveform),
+                x: area.x,
+                y,
+                width: area.width,
+                height,
+                start_frame: start + from as f64 * fpp,
+                frames_per_pixel: fpp,
+                brightness,
+                style,
+                vertical: true,
+            });
+        }
+        self.hit(area, Control::Waveform(deck, fpp));
+
+        let y_of = |frame: f64| area.bottom() - ((frame - start) / fpp) as f32;
+        let across = |_: &Painter, y: f32, h: f32, color: Color| {
+            Rect::new(area.x, y - h / 2.0, area.width, h, color)
+        };
+        if let Some(grid) = d.grid.or(analysis.grid.map(|g| g.grid)) {
+            let first = grid.beat_at(start.max(0.0)).ceil() as i64;
+            let last = grid.beat_at(end).floor() as i64;
+            let tick = (area.width * 0.12).max(self.px(5.0));
+            for beat in first..=last {
+                let y = y_of(grid.frame_of(beat as f64));
+                match beat.rem_euclid(4) == 0 {
+                    true => {
+                        let h = self.px(1.5);
+                        // On to the middle of the transient strip.
+                        let (left, right) = (area.x.min(grid_to), area.right().max(grid_to));
+                        self.overlay(Rect::new(left, y - h / 2.0, right - left, h, th().bar_line));
+                        if beat >= 0 {
+                            let label = Area::new(
+                                area.right() - self.px(30.0),
+                                y - self.px(14.0),
+                                self.px(27.0),
+                                self.px(13.0),
+                            );
+                            self.label(
+                                label,
+                                format!("{}", beat / 4 + 1),
+                                9.5,
+                                th().bar_number,
+                                Align::Right,
+                            );
+                        }
+                    }
+                    false => {
+                        let h = self.px(1.0);
+                        for x in [area.x, area.right() - tick] {
+                            self.overlay(Rect::new(x, y - h / 2.0, tick, h, th().beat_tick));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(region) = d.loop_region {
+            let (y0, y1) = (y_of(region.end.min(end)), y_of(region.start.max(start)));
+            if y1 > y0 {
+                let alpha = match d.loop_active {
+                    true => 0.2,
+                    false => 0.07,
+                };
+                self.overlay(Rect::new(
+                    area.x,
+                    y0,
+                    area.width,
+                    y1 - y0,
+                    th().loops.with_alpha(alpha),
+                ));
+                for edge in [region.start, region.end] {
+                    if (start..end).contains(&edge) {
+                        let rect = across(self, y_of(edge), self.px(2.0), th().loops);
+                        self.overlay(rect);
+                    }
+                }
+            }
+        }
+        if let Some(loop_in) = d.loop_in.filter(|at| (start..end).contains(at)) {
+            let rect = across(self, y_of(loop_in), self.px(2.0), th().loops);
+            self.overlay(rect);
+        }
+        for (slot, cue) in d.hot_cues.iter().enumerate() {
+            let Some(at) = cue.position().filter(|at| (start..end).contains(at)) else {
+                continue;
+            };
+            let y = y_of(at);
+            let color = th().hot_cues[slot];
+            let rect = across(self, y, self.px(2.0), color);
+            self.overlay(rect);
+            let flag = Area::new(area.x, y - self.px(15.0), self.px(16.0), self.px(15.0));
+            self.overlay(
+                Rect::new(flag.x, flag.y, flag.width, flag.height, color).rounded(self.px(2.0)),
+            );
+            self.bold(
+                flag,
+                format!("{}", slot + 1),
+                10.0,
+                ink_on(color),
+                Align::Center,
+            );
+        }
+        if let Some(slip) = d.slip_position.filter(|at| (start..end).contains(at)) {
+            let rect = across(self, y_of(slip), self.px(2.0), th().slip_marker);
+            self.overlay(rect);
+        }
+        let cue = d.cue as f64;
+        if (start..end).contains(&cue) {
+            self.side_markers(area, y_of(cue), self.px(10.0), th().cue);
+        }
+    }
+
+    /// Triangles pointing in from the left and right edges of `area` at `y`.
+    pub fn side_markers(&mut self, area: Area, y: f32, size: f32, color: Color) {
+        let w = size * 0.7;
+        self.overlay(
+            Rect::new(area.x, y - size / 2.0, w, size, color)
+                .shape(Shape::Triangle { quarter_turns: 0 }),
+        );
+        self.overlay(
+            Rect::new(area.right() - w, y - size / 2.0, w, size, color)
+                .shape(Shape::Triangle { quarter_turns: 2 }),
+        );
+    }
+
+    /// The playhead across both vertical lanes and the strip between them.
+    pub fn playhead_vertical(&mut self, left: Area, right: Area) {
+        let h = self.px(2.0);
+        let y = left.y + left.height / 2.0;
+        self.overlay(Rect::new(
+            left.x,
+            y - h / 2.0,
+            right.right() - left.x,
+            h,
+            th().playhead,
+        ));
+        let span = Area::new(left.x, left.y, right.right() - left.x, left.height);
+        self.side_markers(span, y, self.px(12.0), th().playhead);
+    }
+
+    /// The transient strip between vertical lanes: deck A's spikes point left
+    /// towards its waveform, deck B's right, from the centre line.
+    pub fn transients_vertical(
+        &mut self,
+        area: Area,
+        decks: [(&DeckSnapshot, &[Transient]); 2],
+        base_fpp: f64,
+        style: WaveformStyle,
+    ) {
+        self.fill(area, th().well);
+        let mid = area.centre_x();
+        self.fill(
+            Area::new(mid - self.px(0.5), area.y, self.px(1.0), area.height),
+            th().line,
+        );
+        let half = area.width / 2.0 - self.px(1.0);
+        let h = self.px(4.5);
+        for (deck, (d, transients)) in DeckId::ALL.into_iter().zip(decks) {
+            let (start, fpp) = view_window(d, area.height, base_fpp);
+            let end = start + area.height as f64 * fpp;
+            for t in transients::between(transients, start, end) {
+                let y = area.bottom() - ((t.frame as f64 - start) / fpp) as f32;
+                let strength = (f32::from(t.bins[3]) / 255.0).powf(0.7);
+                let w = half * (0.6 + 0.4 * strength);
+                let color = waveform_color(t.bins, style);
+                let (x, turns) = match deck {
+                    DeckId::A => (mid - w, 2),
+                    DeckId::B => (mid, 0),
+                };
+                self.overlay(Rect::new(x, y - h / 2.0, w, h, color).shape(Shape::Spike {
+                    quarter_turns: turns,
+                }));
+            }
+        }
+    }
+}
+
+/// The track frame at the left (or bottom) edge of a scrolling view `width` pixels
+/// long, and its
 /// frames per pixel: centred on the playhead, scaled by the deck's tempo. Not by a
 /// nudge: that should be seen sliding the waveform along (so its beats can be walked
 /// onto the other deck's), not stretching it.

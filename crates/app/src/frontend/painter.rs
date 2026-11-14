@@ -33,6 +33,8 @@ pub enum Icon {
     Right,
     /// Three sliders: the settings.
     Settings,
+    /// A dot: chosen, or already there.
+    Check,
 }
 
 impl Painter {
@@ -267,6 +269,10 @@ impl Painter {
                             .rounded(knob / 2.0),
                     );
                 }
+            }
+            Icon::Check => {
+                let d = size * 0.6;
+                self.push(Rect::new(cx - d / 2.0, cy - d / 2.0, d, d, color).rounded(d / 2.0));
             }
             Icon::Pause => {
                 let bar = size * 0.3;
