@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Onset DJ
+GenericName=DJ Software
+Comment=Mix music on two or four decks
+Exec=dj %F
+Icon=onset-dj
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=dj;mixing;decks;turntable;midi;
+MimeType=audio/flac;audio/mpeg;audio/mp4;audio/x-wav;audio/x-aiff;audio/ogg;
+StartupWMClass=onset-dj

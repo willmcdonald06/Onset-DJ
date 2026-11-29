@@ -1,9 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Audio callback statistics: xrun counter and callback-duration histogram.
 //!
 //! Written from the audio thread with relaxed atomics only (RT-safe); read by the UI's
 //! debug overlay.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Histogram buckets, each 10% of the period budget wide; the last bucket collects
@@ -15,6 +18,8 @@ pub struct CallbackStats {
     callbacks: AtomicU64,
     xruns: AtomicU64,
     other_errors: AtomicU64,
+    /// The stream reported that it has died.
+    lost: AtomicBool,
     last_duration_ns: AtomicU64,
     max_duration_ns: AtomicU64,
     last_frames: AtomicU64,
@@ -69,10 +74,21 @@ impl CallbackStats {
 
     /// Called from the stream's error callback.
     pub fn record_error(&self, kind: cpal::ErrorKind) {
+        if matches!(
+            kind,
+            cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated
+        ) {
+            self.lost.store(true, Ordering::Relaxed);
+        }
         match kind {
             cpal::ErrorKind::Xrun => self.xruns.fetch_add(1, Ordering::Relaxed),
             _ => self.other_errors.fetch_add(1, Ordering::Relaxed),
         };
+    }
+
+    /// Whether the stream has died (its device went away) since this was last asked.
+    pub fn take_lost(&self) -> bool {
+        self.lost.swap(false, Ordering::Relaxed)
     }
 
     pub fn snapshot(&self) -> StatsSnapshot {
@@ -130,6 +146,8 @@ mod tests {
         assert_eq!(s.callbacks, 1);
         assert_eq!(s.xruns, 1);
         assert_eq!(s.other_errors, 1);
+        assert!(stats.take_lost());
+        assert!(!stats.take_lost());
         assert_eq!(s.histogram[3], 1);
         assert_eq!(s.last_frames, 128);
     }

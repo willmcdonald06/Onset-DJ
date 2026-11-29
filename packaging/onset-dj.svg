@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- SPDX-FileCopyrightText: 2026 Will McDonald -->
+  <!-- The same mark as crates/app/src/brand.rs -->
+  <rect width="512" height="512" rx="112.6" fill="#17171c"/>
+  <rect x="92.9" y="342.0" width="36.0" height="67.6" rx="18.0" fill="#ebebf0"/>
+  <rect x="151.0" y="311.3" width="36.0" height="98.3" rx="18.0" fill="#ebebf0"/>
+  <rect x="209.0" y="102.4" width="36.0" height="307.2" rx="18.0" fill="#ff8c1f"/>
+  <rect x="267.0" y="200.7" width="36.0" height="208.9" rx="18.0" fill="#ebebf0"/>
+  <rect x="325.1" y="268.3" width="36.0" height="141.3" rx="18.0" fill="#ebebf0"/>
+  <rect x="383.1" y="317.4" width="36.0" height="92.2" rx="18.0" fill="#ebebf0"/>
+</svg>

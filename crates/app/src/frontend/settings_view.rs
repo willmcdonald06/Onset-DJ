@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The settings screen: a panel over everything, with a page per subject chosen from a
 //! sidebar. Each page lists its settings, changed with ◂ ▸, a switch, or a click on the
 //! value. Changes apply and save at once.
@@ -17,15 +20,17 @@ pub enum SettingsTab {
     Display,
     Analysis,
     Controller,
+    About,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 5] = [
+    pub const ALL: [SettingsTab; 6] = [
         SettingsTab::Audio,
         SettingsTab::Decks,
         SettingsTab::Display,
         SettingsTab::Analysis,
         SettingsTab::Controller,
+        SettingsTab::About,
     ];
 
     fn title(self) -> &'static str {
@@ -33,8 +38,9 @@ impl SettingsTab {
             SettingsTab::Audio => "Audio",
             SettingsTab::Decks => "Decks",
             SettingsTab::Display => "Display",
-            SettingsTab::Analysis => "Analysis",
+            SettingsTab::Analysis => "Library",
             SettingsTab::Controller => "Controller",
+            SettingsTab::About => "About",
         }
     }
 
@@ -43,8 +49,9 @@ impl SettingsTab {
             SettingsTab::Audio => "Where the sound goes, and how quickly it gets there",
             SettingsTab::Decks => "How the decks behave when the app starts",
             SettingsTab::Display => "Layout, colours and how keys are written",
-            SettingsTab::Analysis => "What the library works out about your tracks",
+            SettingsTab::Analysis => "Your music, and what the app works out about it",
             SettingsTab::Controller => "Your MIDI controller and what its controls do",
+            SettingsTab::About => "Who made this, and what you may do with it",
         }
     }
 
@@ -56,6 +63,7 @@ impl SettingsTab {
                 "MIDI learn teaches it any other control: click a button, knob or fader on",
                 "screen, then move the one on the controller you want for it.",
             ],
+            SettingsTab::About => &crate::brand::LEGAL,
             _ => &[],
         }
     }
@@ -95,11 +103,13 @@ pub enum SettingRow {
     AnalyseGrid,
     AnalyseKey,
     AnalyseStems,
+    MusicFolders,
     Midi,
+    About,
 }
 
 impl SettingRow {
-    pub const ALL: [SettingRow; 16] = [
+    pub const ALL: [SettingRow; 18] = [
         SettingRow::Device,
         SettingRow::Buffer,
         SettingRow::Output,
@@ -111,11 +121,13 @@ impl SettingRow {
         SettingRow::Theme,
         SettingRow::Waveform,
         SettingRow::KeyNotation,
+        SettingRow::MusicFolders,
         SettingRow::AnalyseAuto,
         SettingRow::AnalyseGrid,
         SettingRow::AnalyseKey,
         SettingRow::AnalyseStems,
         SettingRow::Midi,
+        SettingRow::About,
     ];
 
     fn label(self) -> &'static str {
@@ -135,7 +147,9 @@ impl SettingRow {
             SettingRow::AnalyseGrid => "BPM and beatgrid",
             SettingRow::AnalyseKey => "Key",
             SettingRow::AnalyseStems => "Stems",
+            SettingRow::MusicFolders => "Music folders",
             SettingRow::Midi => "MIDI controller",
+            SettingRow::About => crate::brand::NAME,
         }
     }
 
@@ -151,11 +165,13 @@ impl SettingRow {
             | SettingRow::KeyNotation
             | SettingRow::Waveform
             | SettingRow::Theme => SettingsTab::Display,
-            SettingRow::AnalyseAuto
+            SettingRow::MusicFolders
+            | SettingRow::AnalyseAuto
             | SettingRow::AnalyseGrid
             | SettingRow::AnalyseKey
             | SettingRow::AnalyseStems => SettingsTab::Analysis,
             SettingRow::Midi => SettingsTab::Controller,
+            SettingRow::About => SettingsTab::About,
         }
     }
 
@@ -346,7 +362,12 @@ impl Painter {
                 if at.bottom() > list.bottom() {
                     break;
                 }
-                p.label(at, *line, 10.5, th().dim_text, Align::Left);
+                let ink = match tab {
+                    // Legal notices have to be legible.
+                    SettingsTab::About => th().text,
+                    _ => th().dim_text,
+                };
+                p.label(at, *line, 10.5, ink, Align::Left);
                 y += p.px(17.0);
             }
 
@@ -433,7 +454,13 @@ impl Painter {
         let step = |by| UiAction::Settings(SettingsAction::Step(id, by));
         if id.is_switch() {
             self.switch(control, row.on, step(1));
-        } else if id == SettingRow::Midi {
+        } else if id == SettingRow::About {
+            self.bold(control, &row.value, 11.0, th().text, Align::Right);
+        } else if let SettingRow::Midi | SettingRow::MusicFolders = id {
+            let (label, color) = match id {
+                SettingRow::Midi => ("MIDI LEARN", th().warning),
+                _ => ("REMOVE LAST", th().text),
+            };
             let (learn, value) = control.split_right(self.px(96.0), self.px(6.0));
             self.well(value);
             self.bold(
@@ -443,7 +470,7 @@ impl Painter {
                 th().text,
                 Align::Left,
             );
-            self.button(learn, "MIDI LEARN", false, th().warning, step(1));
+            self.button(learn, label, false, color, step(1));
         } else {
             let arrow = self.px(28.0);
             let (prev, rest) = control.split_left(arrow, self.px(4.0));

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The internal mixer: per-channel trim, 3-band EQ, filter, fader and headphone cue
 //! (PFL), the beat FX unit (after the faders), plus main and headphone buses.
 //!
@@ -9,7 +12,7 @@
 //!
 //! **RT-safe**: fixed state, no allocation.
 
-use crate::deck::DeckId;
+use crate::deck::{DECKS, DeckId};
 use crate::dsp::{IsolatorEq, Smoothed, Svf, SvfCoefficients};
 use crate::fx::{FxClock, FxControl, FxSnapshot, FxTarget, FxUnit};
 
@@ -300,7 +303,10 @@ pub struct MixFrame {
 }
 
 pub struct Mixer {
-    channels: [Channel; 2],
+    channels: [Channel; DECKS],
+    /// Channels whose deck has a track. The others are skipped: an empty deck is
+    /// silent, and four idle EQs would cost as much as four busy ones.
+    active: [bool; DECKS],
     fx: FxUnit,
     master: MasterSnapshot,
     main_level: Smoothed,
@@ -313,7 +319,8 @@ impl Mixer {
         let sr = sample_rate as f32;
         let master = MasterSnapshot::default();
         Self {
-            channels: [Channel::new(sr), Channel::new(sr)],
+            channels: std::array::from_fn(|_| Channel::new(sr)),
+            active: [true; DECKS],
             fx: FxUnit::new(sample_rate),
             master,
             main_level: Smoothed::new(sr, fader_gain(master.main_level)),
@@ -359,6 +366,11 @@ impl Mixer {
         self.fx.snapshot()
     }
 
+    /// Whether each channel's deck has anything to play, once per block.
+    pub fn set_active(&mut self, active: [bool; DECKS]) {
+        self.active = active;
+    }
+
     /// Reset meters; call once per callback before processing.
     pub fn begin_block(&mut self) {
         for channel in &mut self.channels {
@@ -369,13 +381,24 @@ impl Mixer {
 
     /// Mix one frame from each deck.
     #[inline]
-    pub fn process(&mut self, decks: [(f32, f32); 2]) -> MixFrame {
+    pub fn process(&mut self, decks: [(f32, f32); DECKS]) -> MixFrame {
         let mut main = (0.0, 0.0);
         let mut cue = (0.0, 0.0);
         let fx_target = self.fx.target();
         for (i, (channel, input)) in self.channels.iter_mut().zip(decks).enumerate() {
+            let has_fx = fx_target == FxTarget::Deck(DeckId::ALL[i]);
+            if !self.active[i] {
+                // The FX keep running: their tail rings out after an eject, and a
+                // switch to another target (which fades first) can finish.
+                if has_fx {
+                    let tail = self.fx.process((0.0, 0.0));
+                    main.0 += tail.0;
+                    main.1 += tail.1;
+                }
+                continue;
+            }
             let (_pre, mut post, send) = channel.process(input);
-            if fx_target == FxTarget::Deck(DeckId::ALL[i]) {
+            if has_fx {
                 post = self.fx.process(post);
             }
             main.0 += post.0;
@@ -422,7 +445,8 @@ mod tests {
 
     const SR: u32 = 48_000;
 
-    fn run(mixer: &mut Mixer, frames: usize, decks: [(f32, f32); 2]) -> MixFrame {
+    fn run(mixer: &mut Mixer, frames: usize, [a, b]: [(f32, f32); 2]) -> MixFrame {
+        let decks = [a, b, (0.0, 0.0), (0.0, 0.0)];
         mixer.begin_block();
         let mut last = mixer.process(decks);
         for _ in 1..frames {
@@ -456,6 +480,49 @@ mod tests {
         let out = run(&mut mixer, SR as usize, [(0.25, 0.25), (0.1, 0.1)]);
         assert!((out.main.0 - 0.35).abs() < 1e-3, "{:?}", out.main);
         assert_eq!(out.phones, (0.0, 0.0));
+    }
+
+    #[test]
+    fn all_four_channels_reach_main_and_idle_ones_are_skipped() {
+        let mut mixer = Mixer::new(SR);
+        mixer.apply_channel(3, ChannelControl::Pfl(true));
+        let decks = [(0.1, 0.1), (0.2, 0.2), (0.3, 0.3), (0.05, 0.05)];
+        let mut out = mixer.process(decks);
+        for _ in 1..SR as usize {
+            out = mixer.process(decks);
+        }
+        assert!((out.main.0 - 0.65).abs() < 1e-3, "{:?}", out.main);
+        mixer.set_active([true, true, false, false]);
+        for _ in 0..SR as usize {
+            out = mixer.process(decks);
+        }
+        assert!((out.main.0 - 0.3).abs() < 1e-3, "{:?}", out.main);
+        assert_eq!(out.phones, (0.0, 0.0));
+    }
+
+    #[test]
+    fn fx_on_an_empty_deck_rings_out_and_can_be_retargeted() {
+        let mut mixer = Mixer::new(SR);
+        let on_c = FxTarget::Deck(DeckId::C);
+        mixer.apply_fx(FxControl::SetTarget(on_c));
+        mixer.apply_fx(FxControl::ToggleOn);
+        let silent = (0.0, 0.0);
+        for i in 0..SR as usize {
+            let s = (std::f32::consts::TAU * 440.0 * i as f32 / SR as f32).sin() * 0.5;
+            mixer.process([silent, silent, (s, s), silent]);
+        }
+        // Ejected: the echoes carry on.
+        mixer.set_active([true, true, false, true]);
+        let tail = (0..SR as usize)
+            .map(|_| mixer.process([silent; DECKS]).main.0.abs())
+            .fold(0.0, f32::max);
+        assert!(tail > 0.01, "{tail}");
+        // And the FX can move to another deck.
+        mixer.apply_fx(FxControl::SetTarget(FxTarget::Deck(DeckId::A)));
+        for _ in 0..SR as usize {
+            mixer.process([silent; DECKS]);
+        }
+        assert_eq!(mixer.fx.target(), FxTarget::Deck(DeckId::A));
     }
 
     #[test]
@@ -502,7 +569,12 @@ mod tests {
             (0..SR as usize)
                 .map(|i| {
                     mixer
-                        .process([(sine(hz, i), sine(hz, i)), (0.0, 0.0)])
+                        .process([
+                            (sine(hz, i), sine(hz, i)),
+                            (0.0, 0.0),
+                            (0.0, 0.0),
+                            (0.0, 0.0),
+                        ])
                         .main
                         .0
                 })

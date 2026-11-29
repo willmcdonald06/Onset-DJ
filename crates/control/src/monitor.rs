@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! MIDI monitor: logs every incoming message, decoded, and what the matching mapping
 //! (if any) turns it into. Used to build and check mappings. Not RT-safe.
 //!

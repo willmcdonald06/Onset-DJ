@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Decoded track audio shared between a loader thread (writer) and the audio thread
 //! (reader).
 //!

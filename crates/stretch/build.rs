@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Compiles the vendored Signalsmith Stretch (header-only C++) behind our C wrapper.
 //! Only a C++14 compiler is needed. The C++ is always optimised: unoptimised, it runs
 //! up to 10x slower, too slow for the audio thread even in debug builds.

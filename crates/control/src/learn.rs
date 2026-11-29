@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! MIDI learn: mappings made by clicking a control on screen and then moving one on the
 //! controller, so any MIDI controller works without code.
 //!
@@ -18,8 +21,8 @@
 use std::path::{Path, PathBuf};
 
 use dj_engine::{
-    ChannelControl, Command, DeckAction, DeckId, EngineSnapshot, FxControl, HotCue, MasterControl,
-    STEM_COUNT, SamplerControl, Stem, Transport,
+    ChannelControl, Command, DECKS, DeckAction, DeckId, EngineSnapshot, FxControl, HotCue,
+    MasterControl, STEM_COUNT, SamplerControl, Stem, Transport,
 };
 use serde::{Deserialize, Serialize};
 
@@ -159,11 +162,11 @@ pub const JUMP_BEATS: [f32; 8] = [-1.0, -2.0, -4.0, -8.0, 1.0, 2.0, 4.0, 8.0];
 /// is touched. Kept by the control thread across reconnects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Surface {
-    pub pad_mode: [PadMode; 2],
+    pub pad_mode: [PadMode; DECKS],
     /// The UI has its own say in the next pad press (DELETE armed, say), so pads go
     /// to the UI rather than straight to the engine.
-    pub pads_to_ui: [bool; 2],
-    pub jog_touched: [bool; 2],
+    pub pads_to_ui: [bool; DECKS],
+    pub jog_touched: [bool; DECKS],
 }
 
 /// A function on one deck.
@@ -326,7 +329,9 @@ impl std::str::FromStr for Target {
             let (deck, name) = match rest.split_once(' ') {
                 Some(("a", name)) => (DeckId::A, name),
                 Some(("b", name)) => (DeckId::B, name),
-                _ => return Err(format!("{text:?}: decks are A or B")),
+                Some(("c", name)) => (DeckId::C, name),
+                Some(("d", name)) => (DeckId::D, name),
+                _ => return Err(format!("{text:?}: decks are A, B, C or D")),
             };
             if let Some(n) = name.strip_prefix("hot cue ").and_then(pad) {
                 return Ok(Target::Deck(deck, DeckTarget::HotCue(n)));
@@ -526,8 +531,9 @@ impl Target {
                                 let stem = n % STEM_COUNT;
                                 match n < STEM_COUNT {
                                     true => !d.stems.muted[stem],
-                                    false => (0..STEM_COUNT)
-                                        .all(|s| d.stems.muted[s] == (s != stem)),
+                                    false => {
+                                        (0..STEM_COUNT).all(|s| d.stems.muted[s] == (s != stem))
+                                    }
                                 }
                             }
                             PadMode::Sampler => {
@@ -844,7 +850,7 @@ mod tests {
         }
         let mut targets: Vec<Target> = DECK_TARGETS
             .iter()
-            .flat_map(|(_, t)| [Target::Deck(DeckId::A, *t), Target::Deck(DeckId::B, *t)])
+            .flat_map(|(_, t)| DeckId::ALL.map(|deck| Target::Deck(deck, *t)))
             .chain(GLOBAL_TARGETS.iter().map(|(_, t)| Target::Global(*t)))
             .collect();
         targets.push(Target::Deck(DeckId::B, DeckTarget::HotCue(7)));
@@ -857,7 +863,11 @@ mod tests {
         for target in targets {
             assert_eq!(target.to_string().parse::<Target>(), Ok(target), "{target}");
         }
-        assert!("deck C play".parse::<Target>().is_err());
+        assert_eq!(
+            "deck C play".parse::<Target>(),
+            Ok(Target::Deck(DeckId::C, DeckTarget::Play))
+        );
+        assert!("deck E play".parse::<Target>().is_err());
         assert!("cc 17 1".parse::<MidiInput>().is_err());
     }
 
@@ -981,7 +991,10 @@ mod tests {
                 action: DeckAction::ScratchMove { seconds }
             } if seconds < 0.0
         ));
-        assert_eq!(commands[2], Command::deck(DeckId::B, DeckAction::ScratchEnd));
+        assert_eq!(
+            commands[2],
+            Command::deck(DeckId::B, DeckAction::ScratchEnd)
+        );
     }
 
     #[test]

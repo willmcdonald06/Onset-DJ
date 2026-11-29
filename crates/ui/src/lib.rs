@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Window, input and GPU rendering.
 //!
 //! The UI crate knows nothing about the engine. The app implements [`Delegate`]: it

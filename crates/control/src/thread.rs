@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The control thread: connects to a controller, maps its messages to engine commands
 //! and keeps its LEDs in sync with the engine. Not RT-safe.
 

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! One deck: a loaded track, transport (play/pause, CDJ-style CUE), tempo, key lock,
 //! beatgrid and sync state, and the playhead.
 //!
@@ -53,27 +56,59 @@ pub const SCRATCH_MAX_RATE: f64 = 8.0;
 const MAX_RATE: f64 = 2.0;
 const MAX_INPUT: usize = (SUB_BLOCK as f64 * MAX_RATE) as usize + 2;
 
+/// How many decks the engine runs. All of them always exist; the two-deck layouts
+/// just don't show C and D.
+pub const DECKS: usize = 4;
+
 /// Which deck a command or snapshot refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeckId {
     A,
     B,
+    C,
+    D,
 }
 
 impl DeckId {
-    pub const ALL: [DeckId; 2] = [DeckId::A, DeckId::B];
+    pub const ALL: [DeckId; DECKS] = [DeckId::A, DeckId::B, DeckId::C, DeckId::D];
+    /// The decks the two-deck layouts show.
+    pub const PAIR: [DeckId; 2] = [DeckId::A, DeckId::B];
 
     pub const fn index(self) -> usize {
         match self {
             DeckId::A => 0,
             DeckId::B => 1,
+            DeckId::C => 2,
+            DeckId::D => 3,
         }
     }
 
+    pub fn from_index(index: usize) -> Option<DeckId> {
+        DeckId::ALL.get(index).copied()
+    }
+
+    /// The deck's letter.
+    pub const fn letter(self) -> &'static str {
+        match self {
+            DeckId::A => "A",
+            DeckId::B => "B",
+            DeckId::C => "C",
+            DeckId::D => "D",
+        }
+    }
+
+    /// Whether the deck sits on the left (A and C) or the right (B and D).
+    pub const fn is_left(self) -> bool {
+        matches!(self, DeckId::A | DeckId::C)
+    }
+
+    /// The deck across from this one in its row: A↔B, C↔D.
     pub const fn other(self) -> DeckId {
         match self {
             DeckId::A => DeckId::B,
             DeckId::B => DeckId::A,
+            DeckId::C => DeckId::D,
+            DeckId::D => DeckId::C,
         }
     }
 }

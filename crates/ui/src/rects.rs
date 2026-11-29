@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Instanced shape renderer: rectangles (rounded, outlined, gradient), arcs and
 //! triangles, the primitives for meters, markers and widgets.
 

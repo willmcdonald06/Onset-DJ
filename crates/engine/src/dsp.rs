@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Small DSP building blocks: biquads, a state-variable filter, a parameter smoother and
 //! a 3-band isolator EQ.
 //!

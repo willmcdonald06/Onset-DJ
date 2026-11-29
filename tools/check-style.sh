@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Will McDonald
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Enforces house style rules that rustfmt/clippy can't express.
 #
 # Rule: no one-line conditional expressions, e.g. `let x = if a { b } else { c };`.

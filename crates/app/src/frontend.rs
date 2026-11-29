@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The app's UI delegate: keyboard, pointer and dropped files to commands; engine state
 //! to the screen. See [`layout`] for where things go; the views live in the submodules.
 
@@ -19,15 +22,16 @@ use std::time::{Duration, Instant};
 use dj_analysis::Key as MusicalKey;
 use dj_analysis::KeyNotation;
 use dj_analysis::{Parts as AnalysisParts, TrackAnalysis, Transient};
-use dj_audio_io::{AudioOutput, BufferGrown, CallbackStats};
+use dj_audio_io::{AudioOutput, CallbackStats, Rescue};
 use dj_engine::{
-    ChannelControl, Command, DeckAction, DeckId, DeckSnapshot, EngineHandle, EngineSnapshot,
+    ChannelControl, Command, DECKS, DeckAction, DeckId, DeckSnapshot, EngineHandle, EngineSnapshot,
     FxControl, HOT_CUES, HotCue, MasterControl, OutputMode, SAMPLER_SLOTS, STEM_COUNT,
     SamplerControl, Stem, TempoRange, Transport,
 };
 use dj_library::{AnalysisSource, CollectionKind, CueKind, Library, StoredCue};
 use dj_ui::WaveformStyle;
 
+use crate::brand;
 use crate::browser::{Browser, Column, Filter, MatchRef, track_key};
 use crate::library_worker::{LibraryWorker, WorkerEvent, find_analyzer, to_library, trusted_grid};
 use crate::recorder::{self, RecordEvent, Recorder};
@@ -176,7 +180,7 @@ pub struct Parts {
     pub loader: Loader,
     pub audio: AudioOutput,
     /// Decks to start as soon as their first track is loaded (`--play`).
-    pub play_on_load: [bool; 2],
+    pub play_on_load: [bool; DECKS],
     pub library: Option<Library>,
     /// The settings in use (the file plus command-line overrides).
     pub settings: Settings,
@@ -192,6 +196,8 @@ pub struct Parts {
     pub recorder: Option<Recorder>,
     /// MIDI learn requests to the control thread (`None` with --no-midi).
     pub control_requests: Option<mpsc::Sender<ControlRequest>>,
+    /// Problems starting up, to show the user.
+    pub notices: Vec<String>,
 }
 
 /// The connected MIDI controller, as the control thread reported it.
@@ -216,16 +222,18 @@ pub struct Frontend {
     stats: Arc<CallbackStats>,
     /// Deck that keys and dropped files act on.
     selected: DeckId,
-    decks: [DeckInfo; 2],
+    decks: [DeckInfo; DECKS],
     /// Deck the held CUE key went to, so its release goes to the same deck.
     cue_held: Option<DeckId>,
     zoom_seconds: f64,
     /// Decks to start as soon as their first track is loaded (`--play`).
-    play_on_load: [bool; 2],
+    play_on_load: [bool; DECKS],
     /// The analyses each deck's last load asked for.
-    load_parts: [AnalysisParts; 2],
+    load_parts: [AnalysisParts; DECKS],
     /// A message for the user (e.g. why a load failed) and when it was posted.
     notice: Option<(String, Instant)>,
+    /// Shown after it, one by one.
+    waiting_notices: Vec<String>,
     /// Clickable areas from the last frame.
     hits: Vec<Hit>,
     /// The last frame's UI scale (physical pixels per logical pixel).
@@ -262,8 +270,8 @@ pub struct Frontend {
     browser_focus: bool,
     /// The keyboard help is open.
     show_help: bool,
-    /// Meter levels with a falling release: deck A, deck B, main.
-    meters: [f32; 3],
+    /// Meter levels with a falling release: decks A to D, then main.
+    meters: [f32; DECKS + 1],
     /// Last browser row clicked and when, for double-click loading.
     last_row_click: Option<(usize, Instant)>,
     /// A crate or playlist whose name is being typed: its id and the text so far.
@@ -280,11 +288,11 @@ pub struct Frontend {
     control_requests: Option<mpsc::Sender<ControlRequest>>,
     /// Each deck's pad mode and whether the UI takes pad presses, as last told to the
     /// control thread.
-    pads_told: [Option<(PadMode, bool)>; 2],
+    pads_told: [Option<(PadMode, bool)>; DECKS],
     midi: Option<Midi>,
     learning: Option<Learning>,
     /// The deck panels and waveform lanes, where a dragged track can be dropped.
-    drop_zones: [[Area; 2]; 2],
+    drop_zones: [[Area; 2]; DECKS],
     last_frame: Instant,
     /// The theme file in use (if not a built-in theme) and when it was last changed,
     /// to reload it when it's saved.
@@ -316,6 +324,7 @@ impl Frontend {
             controller_events,
             recorder,
             control_requests,
+            notices,
         } = parts;
         let mut frontend = Self {
             engine,
@@ -327,8 +336,9 @@ impl Frontend {
             cue_held: None,
             zoom_seconds: DEFAULT_ZOOM_SECONDS,
             play_on_load,
-            load_parts: [AnalysisParts::ALL; 2],
+            load_parts: [AnalysisParts::ALL; DECKS],
             notice: None,
+            waiting_notices: Vec::new(),
             hits: Vec::new(),
             scale: 1.0,
             grab: None,
@@ -351,7 +361,7 @@ impl Frontend {
             browser_visible: 10,
             browser_focus: false,
             show_help: false,
-            meters: [0.0; 3],
+            meters: [0.0; DECKS + 1],
             last_row_click: None,
             naming: None,
             menu: None,
@@ -361,10 +371,10 @@ impl Frontend {
             last_xruns: 0,
             recorder,
             control_requests,
-            pads_told: [None; 2],
+            pads_told: [None; DECKS],
             midi: None,
             learning: None,
-            drop_zones: [[Area::new(0.0, 0.0, 0.0, 0.0); 2]; 2],
+            drop_zones: [[Area::new(0.0, 0.0, 0.0, 0.0); 2]; DECKS],
             last_frame: Instant::now(),
             theme_file: None,
             theme_problem: None,
@@ -377,6 +387,11 @@ impl Frontend {
         frontend.start_session();
         frontend.restore_sampler();
         frontend.apply_theme();
+        if !notices.is_empty() {
+            frontend.waiting_notices = notices;
+            let first = frontend.waiting_notices.remove(0);
+            frontend.notify(first);
+        }
         frontend
     }
 
@@ -388,6 +403,52 @@ impl Frontend {
 
     fn deck_action(&mut self, action: DeckAction) {
         self.send(Command::deck(self.selected, action));
+    }
+
+    /// Eject the selected deck, unless it's playing (as everywhere else, so a slip of the
+    /// finger never cuts the music).
+    fn eject_selected(&mut self) {
+        let deck = self.selected;
+        match self.engine.snapshot().deck(deck).transport.is_moving() {
+            true => self.notify(format!("Deck {deck:?} is playing: pause it to eject.")),
+            false => self.deck_action(DeckAction::Eject),
+        }
+    }
+
+    /// Scan a folder dropped on the window into the library.
+    fn add_music_folder(&mut self, folder: PathBuf) {
+        let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
+        let known = self.settings.music_folders().iter().any(|f| {
+            let f = std::fs::canonicalize(f).unwrap_or_else(|_| f.clone());
+            folder.starts_with(f)
+        });
+        if known {
+            self.notify(format!("{} is already in the library.", tilde(&folder)));
+            return;
+        }
+        let Some(worker) = &self.worker else {
+            self.notify("The library isn't open, so folders can't be added.".to_string());
+            return;
+        };
+        let mut folders = self.settings.music_folders();
+        folders.push(folder.clone());
+        worker.set_folders(folders);
+        // Said first, so a failure to save replaces it.
+        self.notify(format!("Adding {} to the library.", tilde(&folder)));
+        self.change_settings(|s| s.add_music_folder(folder.clone()));
+    }
+
+    /// Stop scanning the music folder added last.
+    fn remove_last_music_folder(&mut self) {
+        let Some(folder) = self.settings.music_folders.last().cloned() else {
+            self.notify("Drop a folder on the window to add it.".to_string());
+            return;
+        };
+        self.notify(format!("{} is no longer scanned.", tilde(&folder)));
+        self.change_settings(|s| s.music_folders.retain(|f| *f != folder));
+        if let Some(worker) = &self.worker {
+            worker.set_folders(self.settings.music_folders());
+        }
     }
 
     /// Change the selected deck's tempo by `step` (a rate change, e.g. 0.0002 = 0.02%).
@@ -669,7 +730,7 @@ impl Frontend {
     /// The menu's lines, and its open submenu's.
     fn menu_entries(&self, menu: &ContextMenu, state: &EngineSnapshot) -> (Vec<Entry>, Vec<Entry>) {
         let mut entries = Vec::new();
-        for deck in DeckId::ALL {
+        for &deck in self.shown_decks() {
             let playing = state.deck(deck).transport.is_moving();
             entries.push(
                 Entry::new(MenuItem::Load(deck), format!("Load on deck {deck:?}"))
@@ -1491,6 +1552,8 @@ impl Frontend {
                 self.change_settings(|s| s.key_notation = notation);
             }
             SettingRow::Midi => self.start_learning(),
+            SettingRow::MusicFolders => self.remove_last_music_folder(),
+            SettingRow::About => {}
             SettingRow::Quantize => {
                 let on = !s.quantize;
                 self.change_settings(|s| s.quantize = on);
@@ -1719,6 +1782,7 @@ impl Frontend {
                             DisplayMode::Classic => "Classic",
                             DisplayMode::Vertical => "Vertical waveforms",
                             DisplayMode::Browse => "Browse",
+                            DisplayMode::FourDeck => "4 decks",
                         }
                         .to_string(),
                         match s.display_mode {
@@ -1728,6 +1792,9 @@ impl Frontend {
                             DisplayMode::Vertical => "Waveforms side by side, running downwards",
                             DisplayMode::Browse => {
                                 "Slim waveforms and a tall library, for preparing sets"
+                            }
+                            DisplayMode::FourDeck => {
+                                "Four waveforms across the top, decks C and D under A and B"
                             }
                         }
                         .to_string(),
@@ -1750,6 +1817,26 @@ impl Frontend {
                         on_off(s.analysis.grid),
                         "Tempo and beatgrid, for sync, quantize and loops (a few s a track)"
                             .to_string(),
+                    ),
+                    SettingRow::MusicFolders => {
+                        let folders: Vec<String> =
+                            s.music_folders().iter().map(|f| tilde(f)).collect();
+                        let value = match folders.as_slice() {
+                            [] => "None".to_string(),
+                            [one] => one.clone(),
+                            many => format!("{} folders", many.len()),
+                        };
+                        let detail = match folders.len() {
+                            0 | 1 => "Drop a folder on the window to add it".to_string(),
+                            _ => {
+                                format!("{} (drop one on the window to add it)", folders.join(", "))
+                            }
+                        };
+                        (value, detail)
+                    }
+                    SettingRow::About => (
+                        format!("Version {}", brand::VERSION),
+                        brand::COPYRIGHT.to_string(),
                     ),
                     SettingRow::AnalyseKey => (
                         on_off(s.analysis.key),
@@ -1799,7 +1886,8 @@ impl Frontend {
             .collect()
     }
 
-    /// Say once if the audio thread isn't real-time: then anything busy on the machine
+    /// Log once if the audio thread isn't real-time (the settings' device row shows it
+    /// too, but on a desktop it's usual, so it isn't worth a notice): then anything busy on the machine
     /// can delay it, which is the commonest cause of dropouts.
     fn check_realtime(&mut self) {
         if self.told_not_realtime || self.stats.snapshot().realtime != Some(false) {
@@ -1810,12 +1898,7 @@ impl Frontend {
             "the audio thread isn't real-time, so a busy machine can delay it and drop out. \
              Through a sound server's ALSA plugin (the desktop default) this is expected; \
              with a hardware device (--device hw:…) allow real-time priority (ulimit -r, \
-             or LimitRTPRIO in a systemd unit). See README, \"Real-time audio\"."
-        );
-        self.notify(
-            "Audio isn't running at real-time priority, so a busy computer can cause dropouts \
-             (see the log)."
-                .to_string(),
+             or LimitRTPRIO in a systemd unit). See docs/MANUAL.md, \"Real-time audio\"."
         );
     }
 
@@ -2151,11 +2234,7 @@ impl Frontend {
                             format!("Learned: {input} → {target}. Pick the next one.");
                     }
                 }
-                UiEvent::Pad {
-                    deck,
-                    pad,
-                    pressed,
-                } => {
+                UiEvent::Pad { deck, pad, pressed } => {
                     let action = self.pad_action(deck, pad);
                     match pressed {
                         true => self.press(action),
@@ -2250,7 +2329,7 @@ impl Frontend {
         })
     }
 
-    /// The deck the mix follows: the sync master, else the playing deck with the higher
+    /// The deck the mix follows: the sync master, else the playing deck with the highest
     /// fader, else the selected deck if it has a track.
     fn lead_deck(&self, state: &EngineSnapshot) -> Option<DeckId> {
         let loaded = |deck: DeckId| state.deck(deck).track.is_some();
@@ -2259,17 +2338,21 @@ impl Frontend {
         }) {
             return Some(master);
         }
-        let playing: Vec<DeckId> = DeckId::ALL
+        let loudest = DeckId::ALL
             .into_iter()
             .filter(|&d| state.deck(d).transport.is_moving())
-            .collect();
-        match playing.as_slice() {
-            [one] => Some(*one),
-            [a, b] => match state.channel(*b).fader > state.channel(*a).fader {
-                true => Some(*b),
-                false => Some(*a),
-            },
-            _ => Some(self.selected).filter(|&d| loaded(d)),
+            .fold(None, |best: Option<DeckId>, d| match best {
+                Some(b) if state.channel(b).fader >= state.channel(d).fader => Some(b),
+                _ => Some(d),
+            });
+        loudest.or(Some(self.selected).filter(|&d| loaded(d)))
+    }
+
+    /// The decks the layout shows: A and B, or all four.
+    fn shown_decks(&self) -> &'static [DeckId] {
+        match self.settings.display_mode.deck_count() {
+            4 => &DeckId::ALL,
+            _ => &DeckId::PAIR,
         }
     }
 
@@ -2291,7 +2374,7 @@ impl Frontend {
 
     /// Count listening time and mark tracks played; point Matching at the lead deck;
     /// hold off background library work while anything plays.
-    fn follow_the_mix(&mut self, state: &EngineSnapshot, keys: [Option<MusicalKey>; 2]) {
+    fn follow_the_mix(&mut self, state: &EngineSnapshot, keys: [Option<MusicalKey>; DECKS]) {
         if let Some(worker) = &self.worker {
             let playing = DeckId::ALL
                 .iter()
@@ -2851,6 +2934,7 @@ impl Frontend {
 impl Delegate for Frontend {
     fn on_input(&mut self, input: Input) -> Flow {
         match input {
+            Input::FileDropped(path) if path.is_dir() => self.add_music_folder(path),
             Input::FileDropped(path) => self.load(path),
             Input::PointerDown { x, y } if self.menu.is_some() => self.menu_click(x, y),
             Input::PointerDown { x, y } => self.pointer_down(x, y),
@@ -2879,10 +2963,9 @@ impl Delegate for Frontend {
                 }
                 Key::Char('?') | Key::Char('h') if !repeat => self.show_help = true,
                 Key::Tab if !repeat => {
-                    self.selected = match self.selected {
-                        DeckId::A => DeckId::B,
-                        DeckId::B => DeckId::A,
-                    };
+                    let shown = self.shown_decks();
+                    let at = shown.iter().position(|&d| d == self.selected);
+                    self.selected = shown[at.map_or(0, |i| (i + 1) % shown.len())];
                 }
                 Key::Space if !repeat => self.deck_action(DeckAction::PlayPause),
                 Key::Char('c') if !repeat => {
@@ -2908,7 +2991,7 @@ impl Delegate for Frontend {
                 Key::Char('p') if !repeat => {
                     self.send(Command::channel(self.selected, ChannelControl::TogglePfl))
                 }
-                Key::Char('e') if !repeat => self.deck_action(DeckAction::Eject),
+                Key::Char('e') if !repeat => self.eject_selected(),
                 Key::Char('t') if !repeat => self.send(Command::ToggleTone),
                 Key::Char('w') if !repeat => self.toggle_recording(),
                 Key::Char('u') if !repeat => self.settings_action(SettingsAction::Open),
@@ -2978,7 +3061,12 @@ impl Delegate for Frontend {
         self.scale = size.scale;
         self.repeat_held_button();
         match self.audio.watchdog() {
-            Some(Ok(BufferGrown { from, to })) => {
+            Some(Ok(Rescue::Moved { device })) => {
+                self.notify(format!(
+                    "The audio output stopped; now playing on {device}."
+                ));
+            }
+            Some(Ok(Rescue::BufferGrown { from, to })) => {
                 let rate = self.engine.snapshot().sample_rate as f64;
                 self.notify(format!(
                     "Audio was dropping out with a {from}-frame buffer, so it now uses {to} \
@@ -2999,15 +3087,19 @@ impl Delegate for Frontend {
         self.persist_cues(&state);
         self.persist_sampler(&state);
         let stats = self.stats.snapshot();
-        let peaks = [
-            state.channels[0].peak,
-            state.channels[1].peak,
-            state.main_peak,
-        ];
+        let peaks: [f32; DECKS + 1] = std::array::from_fn(|i| match i {
+            DECKS => state.main_peak,
+            i => state.channels[i].peak,
+        });
         for (meter, peak) in self.meters.iter_mut().zip(peaks) {
             *meter = peak.min(1.0).max(*meter - METER_FALL);
         }
         let layout = Layout::new(size, self.settings.display_mode);
+        let shown = layout.shown();
+        // Keys and drops go to a deck on screen.
+        if !shown.contains(&self.selected) {
+            self.selected = DeckId::A;
+        }
         let mut painter = Painter::new(size.scale, self.pressed_action());
         let style = self.settings.waveform;
 
@@ -3030,14 +3122,29 @@ impl Delegate for Frontend {
             Some((key.transposed(shift), shift))
         });
 
-        // The phase offset only means something while both decks play.
-        let both_playing = DeckId::ALL
+        // The phase offset only means something while two decks play: those two, or
+        // with more, the lead deck against the selected one (or the next playing).
+        let playing: Vec<DeckId> = shown
             .iter()
-            .all(|&deck| state.deck(deck).transport.is_moving());
-        let phase_ms = match both_playing {
-            true => phase_offset_ms(&state, analyses),
-            false => None,
+            .copied()
+            .filter(|&deck| state.deck(deck).transport.is_moving())
+            .collect();
+        let pair = match playing.as_slice() {
+            [a, b] => Some([*a, *b]),
+            [_, _, ..] => self.lead_deck(&state).and_then(|lead| {
+                let other = Some(self.selected)
+                    .filter(|d| *d != lead && playing.contains(d))
+                    .or_else(|| playing.iter().copied().find(|&d| d != lead))?;
+                // Keep screen order: the left-hand or upper deck first.
+                let mut pair = [lead, other];
+                pair.sort_by_key(|d| d.index());
+                Some(pair)
+            }),
+            _ => None,
         };
+        let phase_ms = pair.and_then(|pair| {
+            phase_offset_ms(&state, analyses, pair).map(|ms| (ms, pair[0], pair[1]))
+        });
         painter.top_bar(
             layout.top_bar,
             TopBar {
@@ -3046,6 +3153,7 @@ impl Delegate for Frontend {
                 stats: &stats,
                 help: self.show_help,
                 phase_ms,
+                decks: shown,
                 fx: state.fx,
                 recording: self.recording_state(),
             },
@@ -3058,43 +3166,65 @@ impl Delegate for Frontend {
                 false => layout.transients.y + layout.transients.height / 2.0,
             },
         };
-        for deck in DeckId::ALL {
+        for &deck in shown {
             let d = state.deck(deck);
             let (area, analysis) = (layout.waveform(deck), analyses[deck.index()]);
+            // With four lanes and no transient strip, bar lines stay in their lane.
+            let look = match layout.compact() {
+                true => waves::WaveLook {
+                    grid_to: area.y + area.height / 2.0,
+                    ..look
+                },
+                false => look,
+            };
             match layout.vertical() {
                 true => painter.scrolling_vertical(deck, area, d, analysis, &look),
                 false => painter.scrolling(deck, area, d, analysis, &look),
             }
         }
-        let transients = DeckId::ALL.map(|deck| match analyses[deck.index()] {
-            Some(_) => self.decks[deck.index()].transients.as_slice(),
-            None => &[],
+        let transients = DeckId::PAIR.map(|deck| match analyses[deck.index()] {
+            Some(_) => (
+                state.deck(deck),
+                self.decks[deck.index()].transients.as_slice(),
+            ),
+            None => (state.deck(deck), &[][..]),
         });
-        let transients = [
-            (state.deck(DeckId::A), transients[0]),
-            (state.deck(DeckId::B), transients[1]),
-        ];
-        match layout.vertical() {
-            true => {
+        let last_wave = layout.waveform(shown[shown.len() - 1]);
+        match (layout.vertical(), layout.compact()) {
+            (true, _) => {
                 painter.transients_vertical(layout.transients, transients, base_fpp, style);
                 painter.playhead_vertical(layout.waveforms[0], layout.waveforms[1]);
             }
-            false => {
+            (false, false) => {
                 painter.transients(layout.transients, transients, base_fpp, style);
                 painter.playhead(layout.waveforms[0], layout.waveforms[1]);
             }
+            (false, true) => painter.playhead(layout.waveforms[0], last_wave),
         }
 
-        for deck in DeckId::ALL {
+        // A deck's key chip is outlined when it mixes with a deck it plays against:
+        // the deck across (A↔B, C↔D) when that one isn't playing, else any playing deck.
+        let partners = |deck: DeckId| -> Vec<MusicalKey> {
+            let playing: Vec<MusicalKey> = shown
+                .iter()
+                .filter(|&&d| d != deck && state.deck(d).transport.is_moving())
+                .filter_map(|&d| keys[d.index()].map(|(k, _)| k))
+                .collect();
+            match playing.is_empty() {
+                true => keys[deck.other().index()]
+                    .map(|(k, _)| k)
+                    .into_iter()
+                    .collect(),
+                false => playing,
+            }
+        };
+        for &deck in shown {
             let d = state.deck(deck);
             let (info, analysis) = self.info(deck, d);
-            let key = keys[deck.index()].map(|(key, shift)| {
-                let other = keys[deck.other().index()].map(|(k, _)| k);
-                KeyDisplay {
-                    key,
-                    shift,
-                    compatible: other.is_some_and(|other| key.compatible(&other)),
-                }
+            let key = keys[deck.index()].map(|(key, shift)| KeyDisplay {
+                key,
+                shift,
+                compatible: partners(deck).iter().any(|other| key.compatible(other)),
             });
             let deck_info = &self.decks[deck.index()];
             let view = DeckView {
@@ -3113,9 +3243,10 @@ impl Delegate for Frontend {
                 sampler: &state.sampler,
                 sample_names: &self.sample_names,
             };
-            match layout.full_decks() {
-                true => painter.deck_panel(view),
-                false => painter.deck_strip(view),
+            match (layout.full_decks(), layout.compact()) {
+                (true, true) => painter.deck_compact(view),
+                (true, false) => painter.deck_panel(view),
+                (false, _) => painter.deck_strip(view),
             }
         }
         if layout.full_decks() {
@@ -3123,6 +3254,7 @@ impl Delegate for Frontend {
                 area: layout.mixer,
                 state: &state,
                 meters: self.meters,
+                four: layout.compact(),
             });
         }
 
@@ -3150,7 +3282,12 @@ impl Delegate for Frontend {
             focused: self.browser_focus,
             selected_deck: self.selected,
             loaded,
-            deck_keys: keys.map(|k| k.map(|(key, _)| key)),
+            deck_keys: std::array::from_fn(|i| {
+                keys[i]
+                    .filter(|_| shown.contains(&DeckId::ALL[i]))
+                    .map(|(key, _)| key)
+            }),
+            decks: shown,
             notation: self.settings.key_notation,
             drag: drag.as_ref().map(|(title, at)| (title.as_str(), *at)),
             drop_deck: drop_deck.map(|deck| {
@@ -3164,7 +3301,13 @@ impl Delegate for Frontend {
         if let Some((message, posted)) = &self.notice {
             match posted.elapsed() < NOTICE_SECONDS {
                 true => painter.notice(&layout, message),
-                false => self.notice = None,
+                false => {
+                    self.notice = None;
+                    if !self.waiting_notices.is_empty() {
+                        let next = self.waiting_notices.remove(0);
+                        self.notify(next);
+                    }
+                }
             }
         }
         // The menu's track can go (a rescan, a search typed by the controller).
@@ -3265,13 +3408,18 @@ fn edited_grid(grid: BeatGrid, edit: GridEdit, position: f64, rate: u32) -> Beat
     }
 }
 
-/// Real-time offset between the kicks nearest each deck's playhead, in milliseconds,
-/// wrapped to within half a beat. Positive: deck A's kick came first (A is ahead).
-fn phase_offset_ms(state: &EngineSnapshot, analyses: [Option<&TrackAnalysis>; 2]) -> Option<f64> {
+/// Real-time offset between the kicks nearest two decks' playheads, in milliseconds,
+/// wrapped to within half a beat. Positive: the first deck's kick came first (it is
+/// ahead).
+fn phase_offset_ms(
+    state: &EngineSnapshot,
+    analyses: [Option<&TrackAnalysis>; DECKS],
+    pair: [DeckId; 2],
+) -> Option<f64> {
     let rate = state.sample_rate as f64;
     let mut since = [0.0; 2];
     let mut beat_ms = None;
-    for deck in DeckId::ALL {
+    for (i, deck) in pair.into_iter().enumerate() {
         let d = state.deck(deck);
         d.track?;
         let analysis = analyses[deck.index()]?;
@@ -3279,8 +3427,8 @@ fn phase_offset_ms(state: &EngineSnapshot, analyses: [Option<&TrackAnalysis>; 2]
         let kick = analysis.nearest_kick(position)? as f64;
         let speed = (d.tempo_rate + d.nudge).max(0.01) as f64;
         // Seconds of real time since that kick played (negative: still to come).
-        since[deck.index()] = (position - kick) / rate / speed;
-        if deck == DeckId::A {
+        since[i] = (position - kick) / rate / speed;
+        if i == 0 {
             beat_ms = analysis.kick_bpm().map(|bpm| 60_000.0 / (bpm * speed));
         }
     }
@@ -3818,7 +3966,10 @@ mod tests {
             Some(Target::Deck(DeckId::A, DeckTarget::Pad(3)))
         );
         assert_eq!(
-            learn_target(Control::Button(UiAction::PadMode(DeckId::B, PadMode::Stems))),
+            learn_target(Control::Button(UiAction::PadMode(
+                DeckId::B,
+                PadMode::Stems
+            ))),
             Some(Target::Deck(DeckId::B, DeckTarget::PadMode(PadMode::Stems)))
         );
         assert_eq!(
@@ -3914,14 +4065,24 @@ mod tests {
         state.decks[1].position = 96_000;
         let a = with_kicks(vec![48_000, 72_000]);
         let b = with_kicks(vec![96_000]);
-        let offset = phase_offset_ms(&state, [Some(&a), Some(&b)]).unwrap();
+        let ab = [DeckId::A, DeckId::B];
+        let offset = phase_offset_ms(&state, [Some(&a), Some(&b), None, None], ab).unwrap();
         assert!((offset - 10.0).abs() < 1e-9, "{offset}");
 
         // Twice the speed: half the real time since the kick.
         state.decks[0].tempo_rate = 2.0;
-        let offset = phase_offset_ms(&state, [Some(&a), Some(&b)]).unwrap();
+        let offset = phase_offset_ms(&state, [Some(&a), Some(&b), None, None], ab).unwrap();
         assert!((offset - 5.0).abs() < 1e-9, "{offset}");
 
-        assert_eq!(phase_offset_ms(&state, [Some(&a), None]), None);
+        assert_eq!(
+            phase_offset_ms(&state, [Some(&a), None, None, None], ab),
+            None
+        );
+
+        // Any pair: deck D on B's kick, compared with A.
+        state.decks[3].position = 96_000;
+        let analyses = [Some(&a), None, None, Some(&b)];
+        let offset = phase_offset_ms(&state, analyses, [DeckId::A, DeckId::D]).unwrap();
+        assert!((offset - 5.0).abs() < 1e-9, "{offset}");
     }
 }

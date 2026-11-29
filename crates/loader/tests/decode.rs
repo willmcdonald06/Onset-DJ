@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Decode the generated fixtures in `test-data/` (see `tools/gen-test-data.sh`).
 
 use std::path::PathBuf;

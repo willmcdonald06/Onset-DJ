@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Colours, as a theme that can be switched at run time and written by users.
 //!
 //! The UI thread draws with [`th`], the current theme. Built-in themes are
@@ -23,7 +26,7 @@ macro_rules! theme_colors {
             pub name: String,
             $(#[doc = $doc] pub $field: Color,)*
             /// Deck A and deck B.
-            pub decks: [Color; 2],
+            pub decks: [Color; 4],
             /// One per hot cue slot.
             pub hot_cues: [Color; HOT_CUES],
             /// Vocals, melody, bass, drums.
@@ -210,7 +213,7 @@ impl Theme {
                 true => bright,
                 false => raised,
             },
-            decks: [blue, orange],
+            decks: [blue, orange, aqua, purple],
             hot_cues: [red, orange, yellow, green, aqua, blue, purple, pink],
             stems: [green, yellow, red, aqua],
         }
@@ -263,7 +266,12 @@ impl Theme {
             histogram: Color::rgb(0.25, 0.32, 0.45),
             ink_dark: Color::rgb(0.02, 0.02, 0.025),
             ink_light: Color::rgb(0.95, 0.95, 0.97),
-            decks: [Color::rgb(0.1, 0.42, 0.95), Color::rgb(0.95, 0.42, 0.06)],
+            decks: [
+                Color::rgb(0.1, 0.42, 0.95),
+                Color::rgb(0.95, 0.42, 0.06),
+                Color::rgb(0.1, 0.72, 0.68),
+                Color::rgb(0.7, 0.32, 0.95),
+            ],
             hot_cues: [
                 Color::rgb(0.95, 0.2, 0.2),
                 Color::rgb(0.98, 0.55, 0.1),
@@ -438,7 +446,7 @@ impl Theme {
                 .join(", ")
         };
         out.push_str(&format!(
-            "# Deck A and deck B\ndecks = [{}]\n",
+            "# Decks A, B, C and D\ndecks = [{}]\n",
             list(&self.decks)
         ));
         out.push_str(&format!(

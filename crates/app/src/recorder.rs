@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Recording the main output to WAV files.
 //!
 //! A writer thread owns the engine's [`RecordSource`]: it arms the engine's tap, drains

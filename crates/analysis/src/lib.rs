@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! In-app track analysis: waveform summaries and kick (transient) markers.
 //!
 //! [`analyze`] reads a decoded track once and runs every analyser on it. It is meant
@@ -63,7 +66,7 @@ impl TrackAnalysis {
     }
 
     /// Tempo implied by the most common kick spacing, folded into 70..=180 BPM. A rough
-    /// figure for display and sanity checks; the beatgrid comes later (Milestone 4).
+    /// figure for display and sanity checks; the beatgrid has its own fit.
     pub fn kick_bpm(&self) -> Option<f64> {
         let mut intervals: Vec<f64> = self
             .kicks

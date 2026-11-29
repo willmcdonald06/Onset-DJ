@@ -1,8 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Mapping of the engine's buses onto interleaved device channels.
 //!
 //! Output mode is a routing switch, not a different mixer: in [`OutputMode::PerDeck`]
 //! the same graph runs with the software mixer bypassed and each deck sent to its own
-//! pair (implemented once decks exist, Milestone 10).
+//! pair.
 
 /// Two channel indices (0-based) in the interleaved output buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +25,8 @@ pub enum OutputMode {
     /// Engine mixes both decks: main on outputs 1–2, headphone cue on 3–4.
     #[default]
     InternalMix,
-    /// Deck A on 1–2, deck B on 3–4; mixing happens in an external analog mixer.
+    /// Deck A (and C) on 1–2, deck B (and D) on 3–4; mixing happens in an external
+    /// analog mixer.
     PerDeck,
 }
 

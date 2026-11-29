@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A small lossless codec for keeping stems compressed in memory and decoding them on
 //! the audio thread.
 //!

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The full-width scrolling waveforms, the phase meter between them and the overview
 //! strips.
 
@@ -77,7 +80,10 @@ impl Painter {
                 Some(_) => "Analysing…",
                 None => "Empty: load a track from the browser, or drop a file here",
             };
-            self.label(area, message, 12.0, th().dim_text, Align::Center);
+            // Beside the deck letter, clear of the centre line and the playhead.
+            let x = chip.right() + self.px(8.0);
+            let beside = Area::new(x, chip.y, area.centre_x() - x, chip.height);
+            self.label(beside, message, 11.0, th().dim_text, Align::Left);
             return;
         };
         let (start, fpp) = view_window(d, area.width, base_fpp);
@@ -275,7 +281,7 @@ impl Painter {
         );
         let half = area.height / 2.0 - self.px(1.0);
         let w = self.px(4.5);
-        for (deck, (d, transients)) in DeckId::ALL.into_iter().zip(decks) {
+        for (deck, (d, transients)) in DeckId::PAIR.into_iter().zip(decks) {
             let (start, fpp) = view_window(d, area.width, base_fpp);
             let end = start + area.width as f64 * fpp;
             for t in transients::between(transients, start, end) {
@@ -288,9 +294,9 @@ impl Painter {
                 let faded = darker(color, 0.45);
                 // Flat base on the centre line, tip out towards the deck's waveform,
                 // so the two decks' bases meet when they are in phase.
-                let (y, turns, top, bottom) = match deck {
-                    DeckId::A => (mid - h, 3, faded, color),
-                    DeckId::B => (mid, 1, color, faded),
+                let (y, turns, top, bottom) = match deck.is_left() {
+                    true => (mid - h, 3, faded, color),
+                    false => (mid, 1, color, faded),
                 };
                 self.overlay(Rect::new(x - w / 2.0, y, w, h, top).gradient(bottom).shape(
                     Shape::Spike {
@@ -301,9 +307,9 @@ impl Painter {
         }
     }
 
-    /// How far apart the decks' kicks are: a bar from the centre towards the deck that
-    /// is ahead, and the offset in ms.
-    pub fn phase_meter(&mut self, area: Area, offset_ms: Option<f64>) {
+    /// How far apart two decks' kicks are: a bar from the centre towards the deck that
+    /// is ahead (the first deck's side is left), and the offset in ms.
+    pub fn phase_meter(&mut self, area: Area, phase: Option<(f64, DeckId, DeckId)>) {
         let (text, bar_area) = area.split_right(self.px(84.0), self.px(8.0));
         let h = self.px(6.0);
         let y = bar_area.y + (bar_area.height - h) / 2.0;
@@ -323,15 +329,15 @@ impl Painter {
             ),
             th().soft_text,
         );
-        let Some(offset) = offset_ms else {
+        let Some((offset, first, second)) = phase else {
             self.label(text, "PHASE", 9.0, th().dim_text, Align::Left);
             return;
         };
         let fraction = (offset / PHASE_BAR_MS).clamp(-1.0, 1.0) as f32;
         let w = (max * fraction.abs()).max(self.px(2.0));
         let (x, color) = match fraction >= 0.0 {
-            true => (cx - w, th().decks[0]),
-            false => (cx, th().decks[1]),
+            true => (cx - w, th().decks[first.index()]),
+            false => (cx, th().decks[second.index()]),
         };
         let color = match offset.abs() < 1.0 {
             true => th().play,
@@ -340,8 +346,8 @@ impl Painter {
         self.rounded(Area::new(x, y, w, h), h / 2.0, color);
         let label = match offset {
             o if o.abs() < 1.0 => "IN PHASE".to_string(),
-            o if o > 0.0 => format!("A +{o:.1} ms"),
-            o => format!("B +{:.1} ms", -o),
+            o if o > 0.0 => format!("{} +{o:.1} ms", first.letter()),
+            o => format!("{} +{:.1} ms", second.letter(), -o),
         };
         self.bold(text, label, 9.5, th().soft_text, Align::Left);
     }
@@ -660,7 +666,7 @@ impl Painter {
         );
         let half = area.width / 2.0 - self.px(1.0);
         let h = self.px(4.5);
-        for (deck, (d, transients)) in DeckId::ALL.into_iter().zip(decks) {
+        for (deck, (d, transients)) in DeckId::PAIR.into_iter().zip(decks) {
             let (start, fpp) = view_window(d, area.height, base_fpp);
             let end = start + area.height as f64 * fpp;
             for t in transients::between(transients, start, end) {
@@ -668,9 +674,9 @@ impl Painter {
                 let strength = (f32::from(t.bins[3]) / 255.0).powf(0.7);
                 let w = half * (0.6 + 0.4 * strength);
                 let color = waveform_color(t.bins, style);
-                let (x, turns) = match deck {
-                    DeckId::A => (mid - w, 2),
-                    DeckId::B => (mid, 0),
+                let (x, turns) = match deck.is_left() {
+                    true => (mid - w, 2),
+                    false => (mid, 0),
                 };
                 self.overlay(Rect::new(x, y - h / 2.0, w, h, color).shape(Shape::Spike {
                     quarter_turns: turns,
@@ -717,8 +723,5 @@ fn waveform_color(bins: [u8; 4], style: WaveformStyle) -> Color {
 }
 
 pub fn deck_letter(deck: DeckId) -> &'static str {
-    match deck {
-        DeckId::A => "A",
-        DeckId::B => "B",
-    }
+    deck.letter()
 }

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A deck's panel under the waveforms: track header, overview, transport, loops, pads
 //! and the tempo fader.
 
@@ -48,6 +51,9 @@ pub struct DeckView<'a> {
     pub sample_names: &'a [Option<String>; SAMPLER_SLOTS],
 }
 
+/// Rows of deck controls narrower than this (logical pixels) are drawn compactly.
+const NARROW: f32 = 400.0;
+
 impl Painter {
     pub fn deck_panel(&mut self, v: DeckView<'_>) {
         self.panel(v.area);
@@ -61,9 +67,9 @@ impl Painter {
 
         // Tempo fader on the outer edge: deck A's left, deck B's right.
         let tempo_w = self.px(40.0);
-        let (tempo, controls) = match v.deck {
-            DeckId::A => rest.split_left(tempo_w, gap * 1.5),
-            DeckId::B => rest.split_right(tempo_w, gap * 1.5),
+        let (tempo, controls) = match v.deck.is_left() {
+            true => rest.split_left(tempo_w, gap * 1.5),
+            false => rest.split_right(tempo_w, gap * 1.5),
         };
         self.tempo_column(&v, tempo);
         let (transport, rest) = controls.split_top(self.px(40.0), gap);
@@ -73,6 +79,132 @@ impl Painter {
         let (tabs, pads) = rest.split_top(self.px(18.0), self.px(4.0));
         self.pad_tabs(&v, tabs);
         self.pads(&v, pads);
+    }
+
+    /// The four-deck layout's deck: the header and overview, one row of transport
+    /// and loop buttons, then the pad tabs and pads, with the tempo fader on the outer
+    /// edge. The overview gives way first when the panel is short.
+    pub fn deck_compact(&mut self, v: DeckView<'_>) {
+        self.panel(v.area);
+        let gap = self.px(5.0);
+        let inner = v.area.inset(self.px(6.0));
+        let (header, mut rest) = inner.split_top(self.px(34.0), gap);
+        self.deck_header(&v, header);
+        if inner.height >= self.px(130.0) {
+            let (overview, below) = rest.split_top(self.px(18.0), gap);
+            self.overview(v.deck, overview, v.d, v.analysis, v.style);
+            rest = below;
+        }
+        let tempo_w = self.px(34.0);
+        let (tempo, controls) = match v.deck.is_left() {
+            true => rest.split_left(tempo_w, gap * 1.5),
+            false => rest.split_right(tempo_w, gap * 1.5),
+        };
+        self.tempo_column(&v, tempo);
+        let (transport, rest) = controls.split_top(self.px(28.0), gap);
+        self.compact_row(&v, transport);
+        let (tabs, pads) = rest.split_top(self.px(14.0), self.px(3.0));
+        self.pad_tabs(&v, tabs);
+        if pads.height >= self.px(12.0) {
+            self.pads(&v, pads);
+        }
+    }
+
+    /// CUE, PLAY, SYNC and KEY, then the auto loop and its size, and SLIP if it fits.
+    fn compact_row(&mut self, v: &DeckView<'_>, area: Area) {
+        let d = v.d;
+        let deck = v.deck;
+        let color = th().decks[deck.index()];
+        let gap = self.px(5.0);
+        let playing = d.transport.is_moving();
+        let cue_lit = d.track.is_some()
+            && (d.transport == Transport::CuePreview || (!playing && d.position == d.cue));
+        let (cue, rest) = area.split_left(self.px(44.0), gap);
+        self.button(cue, "CUE", cue_lit, th().cue, UiAction::Cue(deck));
+        let (play, rest) = rest.split_left(self.px(44.0), gap);
+        let icon = match playing {
+            true => Icon::Pause,
+            false => Icon::Play,
+        };
+        self.icon_button(
+            play,
+            icon,
+            playing,
+            th().play,
+            UiAction::Deck(deck, DeckAction::PlayPause),
+        );
+        let sync_label = match d.sync_master && d.sync_lock {
+            true => "MASTER",
+            false => "SYNC",
+        };
+        let (sync, rest) = rest.split_left(self.px(54.0), gap);
+        self.button(sync, sync_label, d.sync_lock, color, UiAction::Sync(deck));
+        let (key, rest) = rest.split_left(self.px(40.0), gap * 2.0);
+        self.button(
+            key,
+            "KEY",
+            d.key_lock,
+            th().key_lock,
+            UiAction::Deck(deck, DeckAction::ToggleKeyLock),
+        );
+
+        let step = self.px(24.0);
+        let loop_w = self.px(64.0);
+        if rest.width < step * 2.0 + loop_w + gap * 2.0 {
+            return;
+        }
+        let (halve, rest) = rest.split_left(step, gap);
+        let (size, rest) = rest.split_left(loop_w, gap);
+        let (double, rest) = rest.split_left(step, gap * 2.0);
+        self.icon_button(
+            halve,
+            Icon::Left,
+            false,
+            th().text,
+            UiAction::LoopSize(deck, 0.5),
+        );
+        self.icon_button(
+            double,
+            Icon::Right,
+            false,
+            th().text,
+            UiAction::LoopSize(deck, 2.0),
+        );
+        let beats = match d.loop_active {
+            true => d
+                .loop_region
+                .zip(d.grid)
+                .map(|(r, g)| (r.len() / g.period) as f32)
+                .unwrap_or(v.loop_beats),
+            false => v.loop_beats,
+        };
+        let label = format!("LOOP  {}", beats_label(beats));
+        self.button(
+            size,
+            &label,
+            d.loop_active,
+            th().loops,
+            UiAction::AutoLoop(deck),
+        );
+        let slip_w = self.px(42.0);
+        if rest.width >= slip_w * 2.0 + gap {
+            let (slip, rest) = rest.split_left(slip_w, gap);
+            self.button(
+                slip,
+                "SLIP",
+                d.slip_mode,
+                th().filter,
+                UiAction::Deck(deck, DeckAction::ToggleSlipMode),
+            );
+            let (reverse, _) = rest.split_left(slip_w, gap);
+            self.button(
+                reverse,
+                "REV",
+                d.reverse,
+                th().warning,
+                UiAction::Deck(deck, DeckAction::ToggleReverse),
+            );
+        }
     }
 
     /// Browse mode's slim deck: the header and the overview, no controls.
@@ -225,10 +357,23 @@ impl Painter {
         let playing = d.transport.is_moving();
         let cue_lit = d.track.is_some()
             && (d.transport == Transport::CuePreview || (!playing && d.position == d.cue));
-        let big = self.px(60.0);
+        // A narrow panel (a 1024-wide screen) has smaller buttons, and leaves out the
+        // fine tempo ones: the fader does that.
+        let narrow = area.width < self.px(NARROW);
+        let (big, sync_w, key_w, small, right_w) = match narrow {
+            true => (46.0, 58.0, 40.0, 24.0, 2.0 * 24.0 + 6.0),
+            false => (60.0, 64.0, 52.0, 30.0, 4.0 * 30.0 + 2.0 * 6.0 + 10.0),
+        };
+        let big = self.px(big);
         let (cue, rest) = area.split_left(big, gap);
         self.button(cue, "CUE", cue_lit, th().cue, UiAction::Cue(deck));
-        let (play, rest) = rest.split_left(big, gap * 2.0);
+        let (play, rest) = rest.split_left(
+            big,
+            match narrow {
+                true => gap,
+                false => gap * 2.0,
+            },
+        );
         let icon = match playing {
             true => Icon::Pause,
             false => Icon::Play,
@@ -241,15 +386,15 @@ impl Painter {
             UiAction::Deck(deck, DeckAction::PlayPause),
         );
 
-        let small = self.px(30.0);
-        let (right, rest) = rest.split_right(small * 4.0 + gap * 2.0 + self.px(10.0), gap);
+        let small = self.px(small);
+        let (right, rest) = rest.split_right(self.px(right_w), gap);
         let sync_label = match d.sync_master && d.sync_lock {
             true => "MASTER",
             false => "SYNC",
         };
-        let (sync, rest) = rest.split_left(self.px(64.0), gap);
+        let (sync, rest) = rest.split_left(self.px(sync_w), gap);
         self.button(sync, sync_label, d.sync_lock, color, UiAction::Sync(deck));
-        let (key, _) = rest.split_left(self.px(52.0), gap);
+        let (key, _) = rest.split_left(self.px(key_w), gap);
         self.button(
             key,
             "KEY",
@@ -277,6 +422,9 @@ impl Painter {
                 UiAction::Nudge(deck, KEY_NUDGE),
             );
         }
+        if narrow {
+            return;
+        }
         let mut steps = tempo.columns(2, gap);
         if let (Some(down), Some(up)) = (steps.next(), steps.next()) {
             self.button(
@@ -295,7 +443,13 @@ impl Painter {
         let d = v.d;
         let deck = v.deck;
         let gap = self.px(6.0);
-        let (in_out, rest) = area.split_left(self.px(96.0), gap);
+        // A narrow panel has smaller buttons and leaves out RELOOP.
+        let narrow = area.width < self.px(NARROW);
+        let (in_out_w, reverse_w, slip_w, step) = match narrow {
+            true => (74.0, 34.0, 38.0, 22.0),
+            false => (96.0, 44.0, 44.0, 30.0),
+        };
+        let (in_out, rest) = area.split_left(self.px(in_out_w), gap);
         let mut cells = in_out.columns(2, gap);
         if let (Some(loop_in), Some(loop_out)) = (cells.next(), cells.next()) {
             self.button(
@@ -314,7 +468,7 @@ impl Painter {
             );
         }
         // Reverse and slip mode, at the far right.
-        let (reverse, rest) = rest.split_right(self.px(44.0), gap);
+        let (reverse, rest) = rest.split_right(self.px(reverse_w), gap);
         self.button(
             reverse,
             "REV",
@@ -322,7 +476,7 @@ impl Painter {
             th().warning,
             UiAction::Deck(deck, DeckAction::ToggleReverse),
         );
-        let (slip, rest) = rest.split_right(self.px(44.0), gap);
+        let (slip, mut rest) = rest.split_right(self.px(slip_w), gap);
         self.button(
             slip,
             "SLIP",
@@ -330,15 +484,18 @@ impl Painter {
             th().filter,
             UiAction::Deck(deck, DeckAction::ToggleSlipMode),
         );
-        let (reloop, rest) = rest.split_right(self.px(64.0), gap);
-        self.button(
-            reloop,
-            "RELOOP",
-            false,
-            th().loops,
-            UiAction::Deck(deck, DeckAction::ReloopExit),
-        );
-        let step = self.px(30.0);
+        if !narrow {
+            let (reloop, left) = rest.split_right(self.px(64.0), gap);
+            self.button(
+                reloop,
+                "RELOOP",
+                false,
+                th().loops,
+                UiAction::Deck(deck, DeckAction::ReloopExit),
+            );
+            rest = left;
+        }
+        let step = self.px(step);
         let (halve, rest) = rest.split_left(step, gap);
         let (double, size) = rest.split_right(step, gap);
         self.icon_button(
@@ -409,7 +566,7 @@ impl Painter {
             self.sampler_controls(v, area, x);
             return;
         }
-        if v.pads.mode == PadMode::HotCue {
+        if v.pads.mode == PadMode::HotCue && area.right() - self.px(72.0) >= x {
             let (delete, rest) = area.split_right(self.px(64.0), self.px(8.0));
             right = rest;
             let label = match v.pads.delete_armed {

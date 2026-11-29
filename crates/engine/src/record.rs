@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A copy of the main output for recording.
 //!
 //! The audio thread writes the main bus (interleaved stereo, exactly as sent to the

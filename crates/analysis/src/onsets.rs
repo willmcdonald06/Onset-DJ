@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Kick-drum onset detection from low-frequency energy flux.
 //!
 //! The markers come from the audio itself, so they stay right even when a beatgrid is

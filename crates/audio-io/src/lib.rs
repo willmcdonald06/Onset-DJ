@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Audio output through `cpal`: device selection, stream setup and the audio callback.
 //!
 //! # RT safety
@@ -57,12 +60,17 @@ pub const MAX_WATCHDOG_BUFFER: u32 = 2048;
 const WATCHDOG_XRUNS: u64 = 5;
 const WATCHDOG_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The watchdog reopened the stream with a bigger buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BufferGrown {
-    pub from: u32,
-    pub to: u32,
+/// What the watchdog did about a problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rescue {
+    /// Reopened the stream with a bigger buffer.
+    BufferGrown { from: u32, to: u32 },
+    /// The device went away (unplugged, say), so the engine moved to this one.
+    Moved { device: String },
 }
+
+/// The callback not having run for this many checks means the stream is dead.
+const STALLED_CHECKS: u32 = 3;
 
 /// What the user asked for. The device may not support all of it; see [`OpenDevice`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +105,8 @@ pub fn output_device_names() -> Result<Vec<String>, AudioError> {
 
 /// A device with a chosen stream configuration, not yet running.
 pub struct OpenDevice {
+    /// What was asked for.
+    settings: AudioSettings,
     device: cpal::Device,
     device_name: String,
     stream_config: cpal::StreamConfig,
@@ -129,6 +139,7 @@ impl OpenDevice {
         let fixed_buffer = matches!(buffer_size, cpal::BufferSize::Fixed(_));
 
         Ok(Self {
+            settings: settings.clone(),
             device,
             device_name,
             stream_config: cpal::StreamConfig {
@@ -175,6 +186,7 @@ impl OpenDevice {
             mode,
             open: self,
             running: Some(running),
+            parked: None,
             stats,
             watchdog: Watchdog::new(),
         })
@@ -292,6 +304,9 @@ struct Running {
 struct Watchdog {
     last_check: Instant,
     last_xruns: u64,
+    last_callbacks: u64,
+    /// Checks in a row the callback hasn't run between.
+    stalled: u32,
 }
 
 impl Watchdog {
@@ -299,6 +314,8 @@ impl Watchdog {
         Self {
             last_check: Instant::now(),
             last_xruns: 0,
+            last_callbacks: 0,
+            stalled: 0,
         }
     }
 }
@@ -308,6 +325,8 @@ pub struct AudioOutput {
     open: OpenDevice,
     mode: OutputMode,
     running: Option<Running>,
+    /// The engine, while no stream could be opened for it.
+    parked: Option<Engine>,
     stats: Arc<CallbackStats>,
     watchdog: Watchdog,
 }
@@ -335,16 +354,26 @@ impl AudioOutput {
     /// Small buffers can starve when the sound server runs a bigger cycle (PipeWire
     /// does whenever another program asks for higher latency), and that sounds like
     /// crackling and slowed playback.
-    pub fn watchdog(&mut self) -> Option<Result<BufferGrown, AudioError>> {
+    pub fn watchdog(&mut self) -> Option<Result<Rescue, AudioError>> {
         if self.watchdog.last_check.elapsed() < WATCHDOG_INTERVAL {
             return None;
         }
         let stats = self.stats.snapshot();
         let new_xruns = stats.xruns.saturating_sub(self.watchdog.last_xruns);
+        let stalled = match stats.callbacks == self.watchdog.last_callbacks {
+            true => self.watchdog.stalled + 1,
+            false => 0,
+        };
         self.watchdog = Watchdog {
             last_check: Instant::now(),
             last_xruns: stats.xruns,
+            last_callbacks: stats.callbacks,
+            stalled,
         };
+        if self.stats.take_lost() || stalled >= STALLED_CHECKS {
+            self.watchdog.stalled = 0;
+            return Some(self.recover());
+        }
         let current = match self.open.stream_config.buffer_size {
             cpal::BufferSize::Fixed(frames) => frames,
             cpal::BufferSize::Default => stats.last_frames as u32,
@@ -356,13 +385,77 @@ impl AudioOutput {
         tracing::warn!("{new_xruns} xruns in a second at {current} frames; reopening with {to}");
         let result = self
             .restart_with_buffer(to)
-            .map(|()| BufferGrown { from: current, to });
-        // Don't judge the new stream by the old one's xruns.
-        self.watchdog = Watchdog {
-            last_check: Instant::now(),
-            last_xruns: self.stats.snapshot().xruns,
-        };
+            .map(|()| Rescue::BufferGrown { from: current, to });
+        self.reset_watchdog();
         Some(result)
+    }
+
+    /// Don't judge a new stream by the old one's xruns.
+    fn reset_watchdog(&mut self) {
+        self.watchdog = Watchdog::new();
+        self.watchdog.last_xruns = self.stats.snapshot().xruns;
+    }
+
+    /// The stream died: reopen the same device if it's there, else the system default.
+    /// The engine keeps its state. On failure it waits for the next try.
+    fn recover(&mut self) -> Result<Rescue, AudioError> {
+        tracing::warn!("the audio stream on {} stopped", self.open.device_name);
+        let mut engine = Some(self.salvage_engine()?);
+        let wanted = self.open.settings.clone();
+        let fallback = AudioSettings {
+            device: None,
+            channels: None,
+            // The engine can't change its sample rate.
+            ..wanted.clone()
+        };
+        let mut last = AudioError::NoDevice;
+        for settings in [wanted.clone(), fallback] {
+            let mut open = match OpenDevice::open(&settings) {
+                Ok(open) => open,
+                Err(err) => {
+                    last = err;
+                    continue;
+                }
+            };
+            let routing = OutputRouting::for_mode(self.mode, open.channels())
+                .or_else(|| OutputRouting::for_mode(OutputMode::InternalMix, open.channels()));
+            if let (Some(routing), Some(engine)) = (routing, engine.as_mut()) {
+                engine.set_routing(routing);
+                self.mode = routing.mode;
+            }
+            match open.run(&mut engine, &self.stats) {
+                Ok(running) => {
+                    // Keep wanting the device asked for, in case this one goes too.
+                    open.settings = wanted;
+                    let device = open.device_name.clone();
+                    self.open = open;
+                    self.running = Some(running);
+                    self.reset_watchdog();
+                    return Ok(Rescue::Moved { device });
+                }
+                Err(err) => last = err,
+            }
+        }
+        self.parked = engine;
+        Err(AudioError::Lost(Box::new(last)))
+    }
+
+    /// Get the engine back from a stream whose callback may never run again.
+    fn salvage_engine(&mut self) -> Result<Engine, AudioError> {
+        if let Some(engine) = self.parked.take() {
+            return Ok(engine);
+        }
+        let Some(Running {
+            _stream: stream,
+            mut returned,
+            ..
+        }) = self.running.take()
+        else {
+            return Err(AudioError::Restart);
+        };
+        // Dropping the stream drops its callback, which hands the engine back.
+        drop(stream);
+        returned.pop().map_err(|_| AudioError::Restart)
     }
 
     /// The fixed period size in use, or `None` when the device picks it.
@@ -391,8 +484,16 @@ impl AudioOutput {
         let mut engine = Some(self.take_engine()?);
         self.open.stream_config.buffer_size = cpal::BufferSize::Fixed(frames);
         self.open.fixed_buffer = true;
-        self.running = Some(self.open.run(&mut engine, &self.stats)?);
-        Ok(())
+        match self.open.run(&mut engine, &self.stats) {
+            Ok(running) => {
+                self.running = Some(running);
+                Ok(())
+            }
+            Err(err) => {
+                self.parked = engine;
+                Err(err)
+            }
+        }
     }
 
     /// Move the engine to another device, buffer size or output mode without losing
@@ -427,8 +528,7 @@ impl AudioOutput {
                 self.open = open;
                 self.mode = mode;
                 self.running = Some(running);
-                self.watchdog = Watchdog::new();
-                self.watchdog.last_xruns = self.stats.snapshot().xruns;
+                self.reset_watchdog();
                 Ok(())
             }
             Err(err) => {
@@ -444,7 +544,10 @@ impl AudioOutput {
                         self.running = Some(running);
                         Err(err)
                     }
-                    Err(_) => Err(AudioError::Lost(Box::new(err))),
+                    Err(_) => {
+                        self.parked = engine;
+                        Err(AudioError::Lost(Box::new(err)))
+                    }
                 }
             }
         }
@@ -452,6 +555,9 @@ impl AudioOutput {
 
     /// Stop the stream and get the engine back from the callback.
     fn take_engine(&mut self) -> Result<Engine, AudioError> {
+        if let Some(engine) = self.parked.take() {
+            return Ok(engine);
+        }
         let Some(mut running) = self.running.take() else {
             return Err(AudioError::Restart);
         };
@@ -561,6 +667,17 @@ impl Renderer {
     }
 }
 
+impl Drop for Renderer {
+    /// The stream is going away (on the thread that dropped it): give the engine back,
+    /// so a dead device never takes the decks' state with it.
+    fn drop(&mut self) {
+        let engine = self.engine.take().or_else(|| self.incoming.pop().ok());
+        if let (Some(engine), Some((_, queue))) = (engine, &mut self.give_back) {
+            let _ = queue.push(engine);
+        }
+    }
+}
+
 /// Whether the calling thread runs under a real-time scheduling policy.
 fn thread_is_realtime() -> bool {
     #[cfg(target_os = "linux")]
@@ -664,6 +781,23 @@ mod tests {
         assert!(channel_rank(4, None) < channel_rank(2, None));
         assert!(channel_rank(2, None) < channel_rank(8, None));
         assert!(channel_rank(8, None) < channel_rank(1, None));
+    }
+
+    #[test]
+    fn a_dropped_stream_gives_its_engine_back() {
+        for rendered in [false, true] {
+            let dj_engine::EngineParts { engine, .. } = Engine::new(EngineConfig::new(48_000, 2));
+            let (mut handoff, incoming) = rtrb::RingBuffer::new(1);
+            let (give_back, mut returned) = rtrb::RingBuffer::new(1);
+            let mut renderer = Renderer::new(2, 48_000, Arc::new(CallbackStats::new()), incoming);
+            renderer.give_back = Some((Arc::new(AtomicBool::new(false)), give_back));
+            handoff.push(engine).ok().unwrap();
+            if rendered {
+                renderer.render(&mut [0.0f32; 64]);
+            }
+            drop(renderer);
+            assert!(returned.pop().is_ok());
+        }
     }
 
     #[test]

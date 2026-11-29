@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Loading a track's stems file into a compressed in-memory [`StemSet`].
 //!
 //! The offline analyzer writes `<track>.stems.flac` next to the track: four stereo

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Load a track and its stems file and report how well they line up.
 //!
 //!     cargo run --release -p dj-loader --example stems -- track.mp3 [out.wav]

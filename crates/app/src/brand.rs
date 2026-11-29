@@ -1,9 +1,24 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The product's name and mark. The mark is an onset: a quiet lead-in, a sharp
 //! transient, and its decay, drawn as rounded bars. The top bar draws it with the
 //! theme's colours; the window icon is rasterised from the same bars.
 
 /// The product name, as shown to people.
 pub const NAME: &str = "Onset DJ";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const COPYRIGHT: &str = "Copyright © 2026 Will McDonald";
+/// The legal notices the app shows. The additional terms in NOTICE require versions of
+/// the app, and works based on it, to keep showing them.
+pub const LEGAL: [&str; 6] = [
+    "Onset DJ was created by Will McDonald.",
+    "https://github.com/willmcdonald06/Onset-DJ",
+    "This program comes with ABSOLUTELY NO WARRANTY. It is free software: you may",
+    "share and change it under the GNU General Public License, version 3 or later,",
+    "with the attribution terms in its NOTICE file.",
+    "Run dj --license to read the licence and the third-party notices.",
+];
 /// The window's application id (Wayland app_id, X11 WM_CLASS).
 pub const APP_ID: &str = "onset-dj";
 

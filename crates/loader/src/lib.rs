@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Track loading: decode a file, convert it to the engine sample rate, and hand it to
 //! the audio thread.
 //!
@@ -56,7 +59,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dj_analysis::{Parts, TrackAnalysis};
-use dj_engine::{DeckId, StemSet, Track, TrackId, TrackLoad, TrackSender};
+use dj_engine::{DECKS, DeckId, StemSet, Track, TrackId, TrackLoad, TrackSender};
 
 /// How often the manager checks for tracks it can free when nothing else happens.
 const COLLECT_INTERVAL: Duration = Duration::from_millis(250);
@@ -195,7 +198,7 @@ impl Loader {
             outbox: requests.clone(),
             events: events_out,
             next_id: 1,
-            jobs: [None, None],
+            jobs: [None, None, None, None],
             held: Vec::new(),
             held_stems: Vec::new(),
         };
@@ -363,7 +366,7 @@ struct Manager {
     events: mpsc::Sender<LoadEvent>,
     next_id: u64,
     /// The current load for each deck.
-    jobs: [Option<Job>; 2],
+    jobs: [Option<Job>; DECKS],
     /// Every track handed to the engine and not yet freed.
     held: Vec<Arc<Track>>,
     /// Likewise for stems.

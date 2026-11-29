@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Builds the scene: primitives and the widgets everything else is drawn with. Sizes
 //! are given in logical pixels and scaled with [`Painter::px`].
 

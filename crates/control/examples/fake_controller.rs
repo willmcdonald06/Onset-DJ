@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A virtual MIDI controller for trying MIDI learn without hardware (Linux/ALSA):
 //! `cargo run -p dj-control --example fake_controller -- SECONDS` creates a port called
 //! "Fake Controller" and, every second, turns a knob (CC 1 on channel 1) up a step.

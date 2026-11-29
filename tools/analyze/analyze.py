@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Will McDonald
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Offline track analyzer for the dj app.
 
 For each audio file, writes a JSON sidecar next to it (`<file>.dj.json`) with:

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Commands sent from the control and UI threads into the audio thread.
 
 use crate::deck::{DeckAction, DeckId};

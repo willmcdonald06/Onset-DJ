@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Streaming stereo sample-rate conversion to the engine rate.
 //!
 //! Wraps rubato's synchronous FFT resampler (fast, high quality, fixed ratio) so audio

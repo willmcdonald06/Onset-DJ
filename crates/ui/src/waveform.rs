@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! GPU waveform renderer.
 //!
 //! Each [`WaveformSummary`] is uploaded once into an `Rgba8Unorm` texture: all levels

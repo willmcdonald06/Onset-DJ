@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Around the decks: the top bar, notices and the keyboard help.
 
 use dj_audio_io::{HISTOGRAM_BUCKETS, StatsSnapshot};
@@ -14,7 +17,7 @@ use super::{Control, Slider, UiAction};
 const SHORTCUTS: [(&str, &str); 33] = [
     ("Space", "play / pause the selected deck"),
     ("C (hold)", "cue"),
-    ("Tab", "select the other deck"),
+    ("Tab", "select the next deck"),
     ("1 – 8", "hot cues (stem pads in STEMS mode)"),
     ("M", "pads: STEMS / HOT CUE"),
     ("N", "pads: SAMPLER / HOT CUE"),
@@ -32,7 +35,7 @@ const SHORTCUTS: [(&str, &str); 33] = [
     ("J", "slip mode"),
     ("D", "reverse"),
     ("P", "headphone cue"),
-    ("E", "eject"),
+    ("E", "eject (a stopped deck)"),
     ("+ / −", "zoom the waveforms"),
     ("F", "beat FX on / off"),
     ("G", "next effect"),
@@ -52,8 +55,11 @@ pub struct TopBar<'a> {
     pub zoom_seconds: f64,
     pub stats: &'a StatsSnapshot,
     pub help: bool,
-    /// Kick offset between the decks while both play.
-    pub phase_ms: Option<f64>,
+    /// Kick offset in ms between two playing decks, and which (the first is ahead
+    /// when positive).
+    pub phase_ms: Option<(f64, DeckId, DeckId)>,
+    /// The decks on screen, for the FX target buttons.
+    pub decks: &'a [DeckId],
     pub fx: FxSnapshot,
     /// Seconds recorded so far, while recording.
     pub recording: Option<f64>,
@@ -86,7 +92,7 @@ impl Painter {
         let (health, rest) = rest.split_left(self.px(118.0), self.px(10.0));
         self.audio_health(health, v.stats);
         // REC lights up and shows how long it has been recording.
-        let (rec, rest) = rest.split_left(self.px(60.0), self.px(8.0));
+        let (rec, rest) = rest.split_left(self.px(54.0), self.px(8.0));
         let label = match v.recording {
             Some(seconds) => crate::recorder::clock(seconds),
             None => "REC".to_string(),
@@ -132,15 +138,22 @@ impl Painter {
             UiAction::Quantize,
         );
 
-        // Centre: the phase meter, with the beat FX either side.
-        let w = self.px(240.0);
+        // Centre: the phase meter, with the beat FX either side. It gives way to the FX
+        // (the buttons for four decks need more room) down to a size it's still
+        // readable at.
+        let widest = match v.decks.len() > 2 {
+            true => self.px(190.0),
+            false => self.px(240.0),
+        };
+        let spare = area.centre_x() - rest.x - gap * 2.0 - self.fx_left_width();
+        let w = (2.0 * spare).clamp(self.px(160.0), widest);
         let centre = Area::new(area.centre_x() - w / 2.0, inner.y, w, inner.height);
         if centre.x > rest.x && centre.right() < rest.right() {
             self.phase_meter(centre, v.phase_ms);
             let left = Area::new(rest.x, rest.y, centre.x - rest.x - gap * 2.0, rest.height);
             let right_x = centre.right() + gap * 2.0;
             let right = Area::new(right_x, rest.y, rest.right() - right_x, rest.height);
-            self.fx_controls(left, right, &v.fx);
+            self.fx_controls(left, right, &v.fx, v.decks);
         }
     }
 
@@ -161,18 +174,23 @@ impl Painter {
         self.bold(dj, "DJ", 14.0, th().cue, Align::Left);
     }
 
+    /// The width the effect picker needs.
+    fn fx_left_width(&self) -> f32 {
+        self.px(38.0 + 18.0 * 4.0 + 60.0 + 34.0 + 4.0 * 8.0)
+    }
+
     /// The beat FX: ON, effect and length at `left`; target, level and tempo (TAP) at
     /// `right`. Parts that don't fit are left out.
-    fn fx_controls(&mut self, left: Area, right: Area, fx: &FxSnapshot) {
+    fn fx_controls(&mut self, left: Area, right: Area, fx: &FxSnapshot, decks: &[DeckId]) {
         let gap = self.px(4.0);
-        let step = self.px(20.0);
+        let step = self.px(18.0);
         let fx_color = match fx.kind.has_tail() {
             true => th().echo,
             false => th().filter,
         };
-        let needed = self.px(44.0 + 20.0 * 4.0 + 66.0 + 36.0) + gap * 7.0;
+        let needed = self.fx_left_width();
         if left.width >= needed {
-            let (on, rest) = left.split_left(self.px(44.0), gap * 2.0);
+            let (on, rest) = left.split_left(self.px(38.0), gap * 2.0);
             self.button(on, "FX", fx.on, fx_color, UiAction::Fx(FxControl::ToggleOn));
             let (prev, rest) = rest.split_left(step, gap);
             self.icon_button(
@@ -182,7 +200,7 @@ impl Painter {
                 th().text,
                 UiAction::Fx(FxControl::StepKind(-1)),
             );
-            let (kind, rest) = rest.split_left(self.px(66.0), gap);
+            let (kind, rest) = rest.split_left(self.px(60.0), gap);
             self.well(kind);
             self.bold(kind, fx.kind.label(), 10.0, fx_color, Align::Center);
             self.hit(kind, Control::Button(UiAction::Fx(FxControl::StepKind(1))));
@@ -202,7 +220,7 @@ impl Painter {
                 th().text,
                 UiAction::Fx(FxControl::StepBeats(-1)),
             );
-            let (beats, rest) = rest.split_left(self.px(36.0), gap);
+            let (beats, rest) = rest.split_left(self.px(34.0), gap);
             self.label(beats, beats_label(fx.beats), 11.0, th().text, Align::Center);
             let (longer, _) = rest.split_left(step, gap);
             self.icon_button(
@@ -214,18 +232,23 @@ impl Painter {
             );
         }
 
-        let needed = self.px(24.0 * 2.0 + 40.0 + 26.0 + 36.0 + 28.0) + gap * 6.0;
+        // A target button per deck on screen (narrower with four), then MAIN.
+        let (deck_w, main_w) = match decks.len() > 2 {
+            true => (18.0, 36.0),
+            false => (24.0, 40.0),
+        };
+        let needed = self.px(deck_w * decks.len() as f32 + main_w + 26.0 + 36.0 + 28.0)
+            + gap * (decks.len() + 4) as f32;
         if right.width >= needed {
             let mut rest = right;
-            let targets = [
-                ("A", FxTarget::Deck(DeckId::A), th().decks[0]),
-                ("B", FxTarget::Deck(DeckId::B), th().decks[1]),
-                ("MAIN", FxTarget::Main, th().text),
-            ];
+            let targets = decks
+                .iter()
+                .map(|&d| (d.letter(), FxTarget::Deck(d), th().decks[d.index()]))
+                .chain([("MAIN", FxTarget::Main, th().text)]);
             for (label, target, color) in targets {
                 let w = match target {
-                    FxTarget::Main => self.px(40.0),
-                    FxTarget::Deck(_) => self.px(24.0),
+                    FxTarget::Main => self.px(main_w),
+                    FxTarget::Deck(_) => self.px(deck_w),
                 };
                 let (cell, after) = rest.split_left(w, gap);
                 self.button(

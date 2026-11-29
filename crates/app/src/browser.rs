@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Track browser state: the library's tracks, filtered by source and search, sorted,
 //! with a selection and scroll position. Drawing is in `frontend`.
 

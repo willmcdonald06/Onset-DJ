@@ -1,0 +1,43 @@
+Onset DJ
+Copyright © 2026 Will McDonald
+https://github.com/willmcdonald06/Onset-DJ
+
+This program is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software Foundation,
+either version 3 of the License, or (at your option) any later version. The full text
+is in the LICENSE file.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+
+ADDITIONAL TERMS UNDER SECTION 7 OF THE GNU GENERAL PUBLIC LICENSE, VERSION 3
+
+The following terms supplement the License for all material in this program that is
+copyright Will McDonald.
+
+1. Attribution (section 7(b)). You must preserve the copyright notice above and the
+   following author attribution, in this file and in the source files that carry a
+   copyright notice:
+
+       Based on Onset DJ, created by Will McDonald
+       https://github.com/willmcdonald06/Onset-DJ
+
+   If the work has an interactive user interface, the Appropriate Legal Notices it
+   displays must include that attribution. (The unmodified program's attribution,
+   "Onset DJ was created by Will McDonald" with the same address, also satisfies
+   this.) The attribution must be legible and must not be presented in a way that
+   suggests someone else is the program's original author.
+
+2. Origin (section 7(c)). You must not misrepresent the origin of this program.
+   Modified versions must be marked, in a reasonable way, as different from the
+   original version.
+
+3. Names and marks (sections 7(d) and 7(e)). This License does not grant permission to
+   use the name of the author, the name "Onset DJ" or the Onset DJ logo for publicity
+   or as the name or mark of a modified version, except as needed to give the
+   attribution above and to describe truthfully where a work comes from.
+
+Third-party components are under their own licences, listed in
+THIRD-PARTY-NOTICES.md.

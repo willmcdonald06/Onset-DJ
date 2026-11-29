@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Beatgrid estimation from the whole track's onset strength: the in-app analysis
 //! that sync depends on.
 //!

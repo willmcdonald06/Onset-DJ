@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Multi-resolution waveform summaries, coloured by frequency band.
 //!
 //! Level 0 holds one bin per [`BASE_FRAMES_PER_BIN`] frames; each level above halves

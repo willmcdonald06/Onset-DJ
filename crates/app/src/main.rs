@@ -1,8 +1,9 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! DJ application entry point.
 //!
-//! Milestone 2: two decks, the internal mixer and the Roland DJ-505. Tracks load from
-//! the command line or by dropping a file on the window. The DJ-505 is picked up
-//! whenever it is plugged in; everything also works from the keyboard. Run `dj --help`
+//! Wires the engine, audio output, controllers, library and UI together. Run `dj --help`
 //! for options and keys.
 
 mod brand;
@@ -34,6 +35,7 @@ static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisable
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info,wgpu_core=warn,wgpu_hal=warn".into()),
@@ -41,14 +43,26 @@ fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse(std::env::args().skip(1))?;
+    match cli.mode {
+        Mode::Help => {
+            cli::print_help();
+            return Ok(());
+        }
+        Mode::Version => {
+            cli::print_version();
+            return Ok(());
+        }
+        Mode::Licence => {
+            cli::print_licence();
+            return Ok(());
+        }
+        _ => {}
+    }
     lock_memory();
     let files = SettingsFiles::load(&cli);
 
     match cli.mode {
-        Mode::Help => {
-            cli::print_help();
-            Ok(())
-        }
+        Mode::Help | Mode::Version | Mode::Licence => Ok(()),
         Mode::WriteTheme { ref name } => {
             let base = match frontend::theme::Theme::built_in(&files.settings.theme) {
                 Some(_) => files.settings.theme.as_str(),
@@ -105,8 +119,11 @@ fn main() -> anyhow::Result<()> {
                 Duration::from_millis(millis),
                 keys,
                 size,
-                drag,
-                (right_click, hover),
+                Gestures {
+                    drag,
+                    right_click,
+                    hover,
+                },
             )?;
             drop(controller);
             Ok(())
@@ -171,6 +188,14 @@ fn lock_memory() {
     }
 }
 
+/// Mouse gestures for a screenshot, in pixels.
+struct Gestures {
+    /// A drag from one point to another.
+    drag: Option<((i32, i32), (i32, i32))>,
+    right_click: Option<(i32, i32)>,
+    hover: Option<(i32, i32)>,
+}
+
 /// Drive the frontend at 60 fps without a window for `duration`, then render its scene
 /// offscreen at the target panel size and save it as a PNG.
 fn screenshot(
@@ -179,8 +204,11 @@ fn screenshot(
     duration: Duration,
     keys: &str,
     size: dj_ui::FrameSize,
-    drag: Option<((i32, i32), (i32, i32))>,
-    (right_click, hover): (Option<(i32, i32)>, Option<(i32, i32)>),
+    Gestures {
+        drag,
+        right_click,
+        hover,
+    }: Gestures,
 ) -> anyhow::Result<()> {
     use dj_ui::{Delegate as _, Input, Key};
     let mut offscreen = dj_ui::Offscreen::new().context("starting offscreen rendering")?;
@@ -275,7 +303,10 @@ impl SettingsFiles {
             .clone()
             .unwrap_or_else(Settings::default_path);
         let saved = Settings::load(&path);
-        let settings = saved.clone().with(&cli.overrides);
+        let mut settings = saved.clone().with(&cli.overrides);
+        if !cli.music.is_empty() {
+            settings.music_folders = cli.music.clone();
+        }
         Self {
             path,
             saved,
@@ -290,7 +321,7 @@ fn build_frontend(
 ) -> anyhow::Result<(frontend::Frontend, Option<Controller>)> {
     let mut app = start(cli, &files.settings)?;
     let recorder = app.recording.take().and_then(|source| {
-        match recorder::Recorder::spawn(source, recordings_folder(cli)) {
+        match recorder::Recorder::spawn(source, recordings_folder(cli, &files.settings)) {
             Ok(recorder) => Some(recorder),
             Err(err) => {
                 tracing::error!("can't start the recorder: {err}");
@@ -302,11 +333,17 @@ fn build_frontend(
         .library
         .clone()
         .unwrap_or_else(dj_library::Library::default_path);
-    let library = open_library(&library_path);
+    let library = match open_library(&library_path) {
+        Ok(library) => Some(library),
+        Err(problem) => {
+            app.notices.push(problem);
+            None
+        }
+    };
     let worker = match library.is_some() {
         true => match library_worker::LibraryWorker::spawn(
             library_path,
-            music_folders(cli),
+            files.settings.music_folders(),
             files.settings.analysis.clone(),
         ) {
             Ok(worker) => Some(worker),
@@ -321,7 +358,7 @@ fn build_frontend(
         engine: app.handle,
         loader: app.loader,
         audio: app.audio,
-        play_on_load: [0, 1].map(|i| cli.play && cli.files.len() > i),
+        play_on_load: std::array::from_fn(|i| cli.play && cli.files.len() > i),
         library,
         settings: files.settings.clone(),
         saved_settings: files.saved.clone(),
@@ -331,20 +368,9 @@ fn build_frontend(
         controller_events: app.controller_events,
         recorder,
         control_requests: app.controller.as_ref().map(Controller::requests),
+        notices: app.notices,
     };
     Ok((frontend::Frontend::new(parts), app.controller))
-}
-
-/// Folders to scan: those given with --music, else ~/Music if it exists.
-fn music_folders(cli: &Cli) -> Vec<std::path::PathBuf> {
-    if !cli.music.is_empty() {
-        return cli.music.clone();
-    }
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    home.map(|h| h.join("Music"))
-        .filter(|p| p.is_dir())
-        .into_iter()
-        .collect()
 }
 
 /// The controller settings, with learned MIDI mappings kept in `mappings` next to the
@@ -374,11 +400,11 @@ pub(crate) fn themes_folder(settings: &std::path::Path) -> std::path::PathBuf {
 
 /// Where recordings go: --recordings, else a Recordings folder in the first music
 /// folder (~/Music), else in the home folder.
-fn recordings_folder(cli: &Cli) -> std::path::PathBuf {
+fn recordings_folder(cli: &Cli, settings: &Settings) -> std::path::PathBuf {
     if let Some(folder) = &cli.recordings {
         return folder.clone();
     }
-    let base = match music_folders(cli).into_iter().next() {
+    let base = match settings.music_folders().into_iter().next() {
         Some(music) => music,
         None => std::env::var_os("HOME")
             .map(|home| std::path::PathBuf::from(home).join("Music"))
@@ -387,16 +413,20 @@ fn recordings_folder(cli: &Cli) -> std::path::PathBuf {
     base.join(recorder::RECORDINGS_FOLDER)
 }
 
-/// Open the library, or carry on without one (hot cues then aren't saved).
-fn open_library(path: &std::path::Path) -> Option<dj_library::Library> {
+/// Open the library. Without one the app carries on (hot cues then aren't saved), so a
+/// failure is a message for the user.
+fn open_library(path: &std::path::Path) -> Result<dj_library::Library, String> {
     match dj_library::Library::open(path) {
         Ok(library) => {
             tracing::info!("library: {}", path.display());
-            Some(library)
+            Ok(library)
         }
         Err(err) => {
-            tracing::error!("can't open the library, so hot cues won't be saved: {err}");
-            None
+            tracing::error!("can't open the library {}: {err}", path.display());
+            Err(format!(
+                "Couldn't open the library, so nothing will be saved ({err}): {}",
+                path.display()
+            ))
         }
     }
 }
@@ -410,6 +440,8 @@ struct Running {
     controller_events: std::sync::mpsc::Receiver<dj_control::UiEvent>,
     /// The main output for the recorder; taken when the recorder starts.
     recording: Option<dj_engine::RecordSource>,
+    /// Problems on the way up that the user should see.
+    notices: Vec<String>,
 }
 
 /// The engine setup for `device`: key lock and output mode from the settings. Per-deck
@@ -428,9 +460,17 @@ fn engine_config(device: &OpenDevice, settings: &Settings) -> dj_engine::EngineC
     config
 }
 
-/// Open the audio device, start the engine and loader, and queue the startup files.
-fn start(cli: &Cli, settings: &Settings) -> anyhow::Result<Running> {
-    let device = OpenDevice::open(&settings.audio(cli.channels)).context("opening audio device")?;
+/// A started audio output and the engine's other ends.
+struct Audio {
+    output: AudioOutput,
+    handle: EngineHandle,
+    control: EngineHandle,
+    loader: Loader,
+    recording: dj_engine::RecordSource,
+}
+
+fn start_audio(audio: &dj_audio_io::AudioSettings, settings: &Settings) -> anyhow::Result<Audio> {
+    let device = OpenDevice::open(audio).context("opening audio device")?;
     tracing::info!(
         "audio: {} — {} ch, {} Hz, {:?}, buffer {:?}",
         device.device_name(),
@@ -441,13 +481,70 @@ fn start(cli: &Cli, settings: &Settings) -> anyhow::Result<Running> {
     );
     let EngineParts {
         engine,
-        ui: handle,
+        ui,
         control,
         tracks,
         recording,
     } = Engine::new(engine_config(&device, settings));
     let loader = Loader::spawn(device.sample_rate(), tracks).context("starting loader thread")?;
-    let audio = device.start(engine).context("starting audio stream")?;
+    let output = device.start(engine).context("starting audio stream")?;
+    Ok(Audio {
+        output,
+        handle: ui,
+        control,
+        loader,
+        recording,
+    })
+}
+
+/// Start audio as the settings ask. If that can't be done (the saved device is unplugged
+/// or busy, or can't run at the saved rate), fall back to the system default rather than
+/// refuse to start, and say so. A device named on the command line must work.
+fn start_audio_or_fall_back(
+    cli: &Cli,
+    settings: &Settings,
+    notices: &mut Vec<String>,
+) -> anyhow::Result<Audio> {
+    let wanted = settings.audio(cli.channels);
+    let first = match start_audio(&wanted, settings) {
+        Ok(audio) => return Ok(audio),
+        Err(err) => err,
+    };
+    if cli.overrides.audio_device.is_some() || cli.channels.is_some() {
+        return Err(first);
+    }
+    tracing::warn!("{first:#}; trying the system default");
+    for sample_rate in [wanted.sample_rate, 48_000, 44_100] {
+        let fallback = dj_audio_io::AudioSettings {
+            device: None,
+            sample_rate,
+            ..wanted.clone()
+        };
+        match start_audio(&fallback, settings) {
+            Ok(audio) => {
+                notices.push(format!(
+                    "Using {}: {}. Pick another output in the settings (U).",
+                    audio.output.device_name(),
+                    first.root_cause(),
+                ));
+                return Ok(audio);
+            }
+            Err(err) => tracing::warn!("{err:#}"),
+        }
+    }
+    Err(first)
+}
+
+/// Open the audio device, start the engine and loader, and queue the startup files.
+fn start(cli: &Cli, settings: &Settings) -> anyhow::Result<Running> {
+    let mut notices = Vec::new();
+    let Audio {
+        output: audio,
+        handle,
+        control,
+        loader,
+        recording,
+    } = start_audio_or_fall_back(cli, settings, &mut notices)?;
     let (controller_tx, controller_events) = std::sync::mpsc::channel();
     let controller = match cli.no_midi {
         true => None,
@@ -479,6 +576,7 @@ fn start(cli: &Cli, settings: &Settings) -> anyhow::Result<Running> {
         controller,
         controller_events,
         recording: Some(recording),
+        notices,
     })
 }
 

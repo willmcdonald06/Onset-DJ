@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Transient markers: every sharp attack (kicks, snares, hats, plucks), found in a
 //! waveform summary, for the spike markers between the scrolling waveforms. Unlike the
 //! kick detector this keeps everything percussive, and it is cheap enough to run in

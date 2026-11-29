@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Renders scenes offscreen and checks the pixels. Skips (passes) when no GPU adapter is
 //! available, as on CI runners without a software Vulkan driver.
 

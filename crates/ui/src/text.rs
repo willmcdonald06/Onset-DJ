@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Text rendering with glyphon. Shaped text is cached between frames, keyed by its
 //! content, size and weight, so unchanged labels cost nothing to lay out again.
 

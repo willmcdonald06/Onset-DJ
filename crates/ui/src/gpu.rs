@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! wgpu device, window surface, offscreen rendering and the per-frame draw.
 
 use std::sync::Arc;
@@ -120,7 +123,7 @@ fn request_device(adapter: &wgpu::Adapter) -> anyhow::Result<(wgpu::Device, wgpu
     let logged = Arc::new(std::sync::atomic::AtomicU64::new(0));
     device.0.on_uncaptured_error(Arc::new(move |err| {
         let n = logged.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if n < 10 || n % 1000 == 0 {
+        if n < 10 || n.is_multiple_of(1000) {
             tracing::error!("GPU error (#{}): {err}", n + 1);
         }
     }));

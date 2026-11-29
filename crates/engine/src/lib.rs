@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The real-time audio engine.
 //!
 //! This crate has no hardware dependencies (no `cpal`, `midir`, `winit` or `wgpu`), so
@@ -35,8 +38,8 @@ mod track;
 pub use command::Command;
 pub use cues::{HOT_CUES, HotCue, LoopRegion, MIN_LOOP_FRAMES};
 pub use deck::{
-    DeckAction, DeckId, DeckSnapshot, NUDGE_DECAY_SECONDS, NUDGE_MAX, RAMP_SECONDS, SUB_BLOCK,
-    TempoRange, Transport,
+    DECKS, DeckAction, DeckId, DeckSnapshot, NUDGE_DECAY_SECONDS, NUDGE_MAX, RAMP_SECONDS,
+    SUB_BLOCK, TempoRange, Transport,
 };
 pub use dj_stretch::Quality as StretchQuality;
 pub use fx::{DEFAULT_FX_BPM, FX_BEATS, FxClock, FxControl, FxKind, FxSnapshot, FxTarget};
@@ -197,9 +200,9 @@ pub struct Engine {
     /// One snapshot buffer per reading thread: a triple buffer has a single reader.
     snapshots: [triple_buffer::Input<EngineSnapshot>; 2],
     loads: rtrb::Consumer<TrackLoad>,
-    decks: [Deck; 2],
+    decks: [Deck; DECKS],
     /// Per-deck render buffers, `[deck][channel]`, [`RENDER_BLOCK`] frames each.
-    deck_audio: [[Vec<f32>; 2]; 2],
+    deck_audio: [[Vec<f32>; 2]; DECKS],
     mixer: Mixer,
     sampler: Sampler,
     sync: sync::Sync,
@@ -262,11 +265,11 @@ impl Engine {
             commands: [ui_commands, control_commands],
             snapshots: [ui_snapshots, control_snapshots],
             loads: load_consumer,
-            decks: [0, 1].map(|_| {
+            decks: std::array::from_fn(|_| {
                 let stretcher = Signalsmith::new(config.sample_rate, config.stretch_quality);
                 Deck::new(config.sample_rate, Box::new(stretcher), config.key_lock)
             }),
-            deck_audio: [0, 1].map(|_| [vec![0.0; RENDER_BLOCK], vec![0.0; RENDER_BLOCK]]),
+            deck_audio: std::array::from_fn(|_| [vec![0.0; RENDER_BLOCK], vec![0.0; RENDER_BLOCK]]),
             mixer: Mixer::new(config.sample_rate),
             sampler: Sampler::new(config.sample_rate),
             sync: sync::Sync::default(),
@@ -332,7 +335,7 @@ impl Engine {
 
         self.mixer.begin_block();
         let mut peak = 0.0f32;
-        let mut deck_peaks = [0.0f32; 2];
+        let mut deck_peaks = [0.0f32; DECKS];
         let recording = self.record.armed();
 
         for block in out.chunks_mut(RENDER_BLOCK * channels) {
@@ -343,17 +346,25 @@ impl Engine {
             for (d, deck) in self.decks.iter().enumerate() {
                 deck_peaks[d] = deck_peaks[d].max(deck.snapshot_peak());
             }
-            let [[a_l, a_r], [b_l, b_r]] = &self.deck_audio;
+            self.mixer
+                .set_active(std::array::from_fn(|d| self.decks[d].has_track()));
+            let audio = &self.deck_audio;
             for (i, frame) in block.chunks_exact_mut(channels).enumerate() {
                 let tone = self.tone.next_sample();
-                let decks = [(a_l[i], a_r[i]), (b_l[i], b_r[i])];
+                let decks: [(f32, f32); DECKS] =
+                    std::array::from_fn(|d| (audio[d][0][i], audio[d][1][i]));
                 let (main, second) = match routing.mode {
                     OutputMode::InternalMix => {
                         let mix = self.mixer.process(decks);
                         (mix.main, mix.phones)
                     }
                     // Mixing happens in an external analog mixer: each deck goes out raw.
-                    OutputMode::PerDeck => (decks[0], decks[1]),
+                    // There are two pairs of outputs, so C shares A's and D shares B's,
+                    // like the deck layers of a two-channel controller.
+                    OutputMode::PerDeck => (
+                        (decks[0].0 + decks[2].0, decks[0].1 + decks[2].1),
+                        (decks[1].0 + decks[3].0, decks[1].1 + decks[3].1),
+                    ),
                 };
                 let sample = self.sampler.next_frame();
                 // Never send the device more than full scale.
@@ -439,21 +450,23 @@ impl Engine {
     }
 
     /// The deck leading the main mix: the sync master, else the playing deck with the
-    /// higher fader (only decks with a grid count).
+    /// highest fader (the first such deck on a tie; only decks with a grid count).
     fn main_deck(&self) -> Option<usize> {
         let master = self
             .sync
             .master()
             .filter(|&i| self.decks[i].sync_lock() && self.decks[i].grid().is_some());
-        let playing = |i: usize| self.decks[i].is_moving() && self.decks[i].grid().is_some();
-        let fader = |i: usize| self.mixer.channel_snapshot(i).fader;
-        match (master, playing(0), playing(1)) {
-            (Some(i), _, _) => Some(i),
-            (None, true, true) if fader(1) > fader(0) => Some(1),
-            (None, true, _) => Some(0),
-            (None, false, true) => Some(1),
-            (None, false, false) => None,
+        if master.is_some() {
+            return master;
         }
+        let playing = |i: &usize| self.decks[*i].is_moving() && self.decks[*i].grid().is_some();
+        let fader = |i: usize| self.mixer.channel_snapshot(i).fader;
+        (0..DECKS)
+            .filter(playing)
+            .fold(None, |best: Option<usize>, i| match best {
+                Some(b) if fader(b) >= fader(i) => Some(b),
+                _ => Some(i),
+            })
     }
 
     /// A deck's tempo, and its beat while it moves.
@@ -928,6 +941,110 @@ mod tests {
         sync(&mut handle, DeckId::A, true);
         render(&mut engine, 480);
         assert!(handle.snapshot().deck(DeckId::B).sync_lock);
+    }
+
+    /// Decks C (120 BPM) and D (126 BPM) loaded on top of [`synced_pair`].
+    fn four_decks() -> (Engine, EngineHandle) {
+        let (mut engine, mut handle, mut tracks) = synced_pair_and_loader(false);
+        for (deck, id, bpm) in [(DeckId::C, 3, 120.0), (DeckId::D, 4, 126.0)] {
+            let (track, mut writer) = Track::new_exact(TrackId(id), SR, SR as usize * 120);
+            writer.push_interleaved(&vec![0.1; SR as usize * 240]);
+            writer.finish();
+            tracks.send(deck, track).unwrap();
+            render(&mut engine, 64);
+            let grid = BeatGrid::from_bpm(bpm, 0.0, SR);
+            let track = TrackId(id);
+            let action = DeckAction::SetBeatGrid {
+                track,
+                grid: Some(grid),
+            };
+            handle.send(Command::deck(deck, action)).unwrap();
+        }
+        render(&mut engine, 64);
+        (engine, handle)
+    }
+
+    #[test]
+    fn four_decks_follow_one_master_and_hand_over_in_turn() {
+        let (mut engine, mut handle) = four_decks();
+        let snap = handle.snapshot();
+        assert!(DeckId::ALL.iter().all(|&d| snap.deck(d).track.is_some()));
+        for deck in DeckId::ALL {
+            play(&mut handle, deck);
+        }
+        render(&mut engine, 5_000);
+        // With nobody leading, the playing deck across from C leads.
+        sync(&mut handle, DeckId::C, true);
+        render(&mut engine, 1_000);
+        let snap = handle.snapshot();
+        assert!(snap.deck(DeckId::D).sync_master, "the deck across leads");
+        sync(&mut handle, DeckId::A, true);
+        sync(&mut handle, DeckId::B, true);
+        // Sync updates once per callback, so render callback-sized blocks.
+        for _ in 0..100 {
+            render(&mut engine, 480);
+        }
+        for deck in DeckId::ALL {
+            assert!(
+                (bpm(&mut handle, deck) - 126.0).abs() < 0.01,
+                "{deck:?} at {}",
+                bpm(&mut handle, deck)
+            );
+        }
+        let snap = handle.snapshot();
+        let phase = |deck: DeckId| {
+            let d = snap.deck(deck);
+            d.grid.unwrap().phase(d.position as f64)
+        };
+        for deck in [DeckId::A, DeckId::B, DeckId::C] {
+            let gap = wrap_half(phase(deck) - phase(DeckId::D));
+            assert!(gap.abs() < 0.005, "{deck:?} {gap}");
+        }
+
+        // D stops: a playing follower takes over at the same tempo, and the rest
+        // follow it.
+        play(&mut handle, DeckId::D);
+        render(&mut engine, 4_800);
+        let snap = handle.snapshot();
+        let masters: Vec<DeckId> = DeckId::ALL
+            .into_iter()
+            .filter(|&d| snap.deck(d).sync_master)
+            .collect();
+        assert_eq!(masters, [DeckId::C], "the deck across from D leads");
+        for deck in DeckId::ALL {
+            assert!((bpm(&mut handle, deck) - 126.0).abs() < 0.01, "{deck:?}");
+        }
+
+        // The master drops out of sync: one of the others leads, nobody jumps.
+        sync(&mut handle, DeckId::C, false);
+        render(&mut engine, 4_800);
+        let snap = handle.snapshot();
+        let masters = DeckId::ALL
+            .into_iter()
+            .filter(|&d| snap.deck(d).sync_master)
+            .count();
+        assert_eq!(masters, 1);
+        assert!(!snap.deck(DeckId::C).sync_lock);
+        for deck in DeckId::ALL {
+            assert!((bpm(&mut handle, deck) - 126.0).abs() < 0.01, "{deck:?}");
+        }
+    }
+
+    #[test]
+    fn decks_c_and_d_reach_the_main_output() {
+        let EngineParts {
+            mut engine,
+            ui: mut handle,
+            mut tracks,
+            ..
+        } = Engine::new(EngineConfig::new(SR, 2));
+        tracks.send(DeckId::C, dc_track(1, 0.2)).unwrap();
+        tracks.send(DeckId::D, dc_track(2, 0.3)).unwrap();
+        play(&mut handle, DeckId::C);
+        play(&mut handle, DeckId::D);
+        let out = render(&mut engine, SR as usize / 2);
+        let last = out[out.len() - 2];
+        assert!((last - 0.5).abs() < 0.01, "{last}");
     }
 
     #[test]

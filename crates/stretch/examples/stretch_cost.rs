@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Time key-locked playback per audio callback: `cargo run --release -p dj-stretch
 //! --example stretch_cost`. Two decks at +8%, 128-frame callbacks, 20 s of audio.
 

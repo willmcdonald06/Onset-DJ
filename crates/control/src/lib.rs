@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Controller input and output.
 //!
 //! A [`Mapping`] turns raw controller messages into engine [`Command`]s and engine state

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Will McDonald
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Reference beats for scoring the app's beatgrids.
 
 Runs the beat_this neural beat tracker on each audio file listed in LIST (one path per

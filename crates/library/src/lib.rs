@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Track library, stored in SQLite.
 //!
 //! Holds every track found by scanning (tags, duration, size and modification time),
@@ -18,9 +21,11 @@ pub mod sidecar;
 pub use sidecar::{SIDECAR_SUFFIX, Sidecar, SidecarError, sidecar_path};
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 
 /// Schema version, kept in SQLite's `user_version`.
 const SCHEMA_VERSION: i32 = 5;
@@ -143,6 +148,23 @@ pub struct Library {
     conn: Connection,
 }
 
+/// Switch to write-ahead logging. While another connection is doing the same, SQLite
+/// can answer "busy" at once, without waiting out the busy timeout, so retry here.
+fn enable_wal(conn: &Connection) -> Result<(), LibraryError> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(err)
+                if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return Ok(result?),
+        }
+    }
+}
+
 impl Library {
     /// Where the library lives by default: `$XDG_DATA_HOME/dj/library.db` (usually
     /// `~/.local/share/dj/`) on Linux, `~/Library/Application Support/dj/` on macOS.
@@ -154,6 +176,8 @@ impl Library {
             true => home.join("Library/Application Support"),
             false => std::env::var_os("XDG_DATA_HOME")
                 .map(PathBuf::from)
+                // The XDG spec: an empty or relative path counts as not set.
+                .filter(|path| path.is_absolute())
                 .unwrap_or_else(|| home.join(".local/share")),
         };
         base.join("dj").join("library.db")
@@ -170,8 +194,8 @@ impl Library {
         let conn = Connection::open(path)?;
         // WAL: writes are quick, readers don't block, and a crash mid-write can't
         // corrupt the database.
-        conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        enable_wal(&conn)?;
         let library = Self { conn };
         library.migrate(path)?;
         Ok(library)
@@ -188,16 +212,21 @@ impl Library {
 
     fn migrate(&self, path: &Path) -> Result<(), LibraryError> {
         self.conn.pragma_update(None, "foreign_keys", true)?;
-        let version: i32 = self
-            .conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > SCHEMA_VERSION {
-            return Err(LibraryError::TooNew(path.to_path_buf()));
+        let version = |conn: &Connection| -> rusqlite::Result<i32> {
+            conn.pragma_query_value(None, "user_version", |r| r.get(0))
+        };
+        match version(&self.conn)? {
+            v if v > SCHEMA_VERSION => return Err(LibraryError::TooNew(path.to_path_buf())),
+            SCHEMA_VERSION => return Ok(()),
+            _ => {}
         }
+        // Take the write lock, then look again: the UI and the library thread each open
+        // the database, and only one of them may migrate it.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let version = version(&tx)?;
         if version < 1 {
-            self.conn.execute_batch(
-                "BEGIN;
-                 CREATE TABLE tracks (
+            tx.execute_batch(
+                "CREATE TABLE tracks (
                      id   INTEGER PRIMARY KEY,
                      path TEXT NOT NULL UNIQUE
                  );
@@ -209,14 +238,12 @@ impl Library {
                      end      REAL,
                      PRIMARY KEY (track_id, slot)
                  );
-                                  PRAGMA user_version = 1;
-                 COMMIT;",
+                 PRAGMA user_version = 1;",
             )?;
         }
         if version < 2 {
-            self.conn.execute_batch(
-                "BEGIN;
-                 ALTER TABLE tracks ADD COLUMN size INTEGER;
+            tx.execute_batch(
+                "ALTER TABLE tracks ADD COLUMN size INTEGER;
                  ALTER TABLE tracks ADD COLUMN mtime INTEGER;
                  ALTER TABLE tracks ADD COLUMN title TEXT;
                  ALTER TABLE tracks ADD COLUMN artist TEXT;
@@ -231,14 +258,12 @@ impl Library {
                  ALTER TABLE tracks ADD COLUMN sidecar_mtime INTEGER;
                  ALTER TABLE tracks ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
                  ALTER TABLE tracks ADD COLUMN missing INTEGER NOT NULL DEFAULT 0;
-                                  PRAGMA user_version = 2;
-                 COMMIT;",
+                 PRAGMA user_version = 2;",
             )?;
         }
         if version < 3 {
-            self.conn.execute_batch(
-                "BEGIN;
-                 CREATE TABLE collections (
+            tx.execute_batch(
+                "CREATE TABLE collections (
                      id      INTEGER PRIMARY KEY,
                      name    TEXT    NOT NULL,
                      kind    TEXT    NOT NULL CHECK (kind IN ('crate', 'playlist')),
@@ -250,27 +275,23 @@ impl Library {
                      position      INTEGER NOT NULL,
                      PRIMARY KEY (collection_id, track_id)
                  );
-                 PRAGMA user_version = 3;
-                 COMMIT;",
+                 PRAGMA user_version = 3;",
             )?;
         }
         if version < 4 {
             // A beatgrid set by hand: kept apart from the analysis, which can be
             // redone, and preferred over it.
-            self.conn.execute_batch(
-                "BEGIN;
-                 ALTER TABLE tracks ADD COLUMN user_bpm REAL;
+            tx.execute_batch(
+                "ALTER TABLE tracks ADD COLUMN user_bpm REAL;
                  ALTER TABLE tracks ADD COLUMN user_grid_anchor REAL;
-                 PRAGMA user_version = 4;
-                 COMMIT;",
+                 PRAGMA user_version = 4;",
             )?;
         }
         if version < 5 {
             // Star ratings, and every play, grouped into sessions (one per run of the
             // app, or a run continued after a restart).
-            self.conn.execute_batch(
-                "BEGIN;
-                 ALTER TABLE tracks ADD COLUMN rating INTEGER NOT NULL DEFAULT 0;
+            tx.execute_batch(
+                "ALTER TABLE tracks ADD COLUMN rating INTEGER NOT NULL DEFAULT 0;
                  CREATE TABLE plays (
                      id        INTEGER PRIMARY KEY,
                      track_id  INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -279,10 +300,10 @@ impl Library {
                  );
                  CREATE INDEX plays_by_session ON plays(session);
                  CREATE INDEX plays_by_track ON plays(track_id);
-                 PRAGMA user_version = 5;
-                 COMMIT;",
+                 PRAGMA user_version = 5;",
             )?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -988,7 +1009,9 @@ mod tests {
             key: Some((2, false)),
             ..TrackAnalysis::default()
         };
-        library.set_app_analysis(a, &key_only, false, true, 4).unwrap();
+        library
+            .set_app_analysis(a, &key_only, false, true, 4)
+            .unwrap();
         let track = library.track(a).unwrap().unwrap();
         assert_eq!(track.analysis.bpm, Some(126.0));
         assert_eq!(track.analysis.grid_anchor, Some(0.25));
@@ -1168,6 +1191,26 @@ mod tests {
             library.track(path).unwrap().unwrap().analysis.bpm,
             Some(127.9)
         );
+    }
+
+    #[test]
+    fn many_connections_can_open_a_new_library_at_once() {
+        for round in 0..20 {
+            let dir = std::env::temp_dir()
+                .join(format!("dj-library-race-{}-{round}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let path = dir.join("library.db");
+            let threads: Vec<_> = (0..4)
+                .map(|_| {
+                    let path = path.clone();
+                    std::thread::spawn(move || Library::open(&path).map(|_| ()))
+                })
+                .collect();
+            for thread in threads {
+                thread.join().unwrap().unwrap();
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

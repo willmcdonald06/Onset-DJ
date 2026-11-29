@@ -5,8 +5,10 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
-license = "UNLICENSED"
+rust-version = "1.89"
+license = "GPL-3.0-or-later"
+authors = ["Will McDonald"]
+repository = "https://github.com/willmcdonald06/Onset-DJ"
 publish = false
 
 [workspace.dependencies]
@@ -51,6 +53,8 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 # Style rule: no one-line `let x = if a { b } else { c };`. Clippy has no lint for
 # this exactly; it is enforced in review and by `tools/check-style.sh`.
+# Nested ifs are fine: `if let ... && ...` chains came after most of this code.
+collapsible_if = "allow"
 dbg_macro = "warn"
 print_stdout = "warn"
 print_stderr = "warn"

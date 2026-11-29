@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The browser's right-click menu: load, add to a playlist or crate, analyse.
 
 use dj_engine::DeckId;

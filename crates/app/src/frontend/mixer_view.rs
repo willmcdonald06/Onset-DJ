@@ -1,7 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The mixer between the deck panels: a channel strip per deck (trim, EQ and filter
 //! knobs; fader, meter and headphone cue), and the master section in the middle.
 
-use dj_engine::{DeckId, EngineSnapshot};
+use dj_engine::{DECKS, DeckId, EngineSnapshot};
 use dj_ui::Align;
 
 use super::layout::Area;
@@ -13,12 +16,20 @@ use super::{Slider, UiAction};
 pub struct MixerView<'a> {
     pub area: Area,
     pub state: &'a EngineSnapshot,
-    /// Smoothed meter levels: deck A, deck B, main.
-    pub meters: [f32; 3],
+    /// Smoothed meter levels: decks A to D, then main.
+    pub meters: [f32; DECKS + 1],
+    /// Four channels (C A · B D) rather than two.
+    pub four: bool,
 }
+
+/// Where the main meter is in [`MixerView::meters`].
+pub const MAIN_METER: usize = DECKS;
 
 impl Painter {
     pub fn mixer(&mut self, v: MixerView<'_>) {
+        if v.four {
+            return self.mixer_four(v);
+        }
         self.panel(v.area);
         let inner = v.area.inset(self.px(8.0));
         let gap = self.px(6.0);
@@ -36,9 +47,9 @@ impl Painter {
         let gap = self.px(6.0);
         let knob_w = self.px(48.0);
         // Knobs on the outside, the fader towards the middle, like the deck panels.
-        let (knobs, rest) = match deck {
-            DeckId::A => area.split_left(knob_w, gap),
-            DeckId::B => area.split_right(knob_w, gap),
+        let (knobs, rest) = match deck.is_left() {
+            true => area.split_left(knob_w, gap),
+            false => area.split_right(knob_w, gap),
         };
         let knob_h = knobs.height / 5.0;
         let rows: [(&str, f32, bool, dj_ui::Color, Slider); 5] = [
@@ -69,9 +80,9 @@ impl Painter {
         self.bold(letter, deck_letter(deck), 11.0, color, Align::Center);
         let (column, cue) = rest.split_top(rest.height - self.px(30.0), self.px(6.0));
         let meter_w = self.px(6.0);
-        let (meter, fader) = match deck {
-            DeckId::A => column.split_right(meter_w, self.px(4.0)),
-            DeckId::B => column.split_left(meter_w, self.px(4.0)),
+        let (meter, fader) = match deck.is_left() {
+            true => column.split_right(meter_w, self.px(4.0)),
+            false => column.split_left(meter_w, self.px(4.0)),
         };
         self.fader(
             fader,
@@ -93,6 +104,102 @@ impl Painter {
         self.button(cue, "CUE", ch.pfl, th().cue, UiAction::Pfl(deck));
     }
 
+    /// Four slim channel strips, C and A left of the master section, B and D right of
+    /// it (as on a four-channel club mixer, with the outer decks outside).
+    fn mixer_four(&mut self, v: MixerView<'_>) {
+        self.panel(v.area);
+        let inner = v.area.inset(self.px(8.0));
+        let gap = self.px(5.0);
+        let master_w = self.px(64.0);
+        let strip_w = (inner.width - master_w - 4.0 * gap) / 4.0;
+        let (c, rest) = inner.split_left(strip_w, gap);
+        let (a, rest) = rest.split_left(strip_w, gap);
+        let (d, rest) = rest.split_right(strip_w, gap);
+        let (b, centre) = rest.split_right(strip_w, gap);
+        for (deck, area) in [
+            (DeckId::C, c),
+            (DeckId::A, a),
+            (DeckId::B, b),
+            (DeckId::D, d),
+        ] {
+            self.slim_strip(deck, area, &v);
+        }
+        self.master_section(centre, &v);
+    }
+
+    /// A channel strip in one column: the deck letter, trim, EQ and filter knobs, then
+    /// the fader beside its meter and the headphone cue.
+    fn slim_strip(&mut self, deck: DeckId, area: Area, v: &MixerView<'_>) {
+        let ch = v.state.channel(deck);
+        let color = th().decks[deck.index()];
+        // A faint well behind each strip keeps four columns of knobs apart.
+        self.well(area);
+        let area = area.inset(self.px(3.0));
+        let (letter, rest) = area.split_top(self.px(14.0), self.px(2.0));
+        self.bold(letter, deck_letter(deck), 11.0, color, Align::Center);
+        let (column, cue) = rest.split_top(rest.height - self.px(24.0), self.px(4.0));
+        let fader_min = self.px(90.0);
+        let knob_h = ((column.height - fader_min) / 5.0).clamp(self.px(26.0), self.px(46.0));
+        let rows: [(&str, f32, dj_ui::Color, Slider); 5] = [
+            ("TRIM", ch.trim, th().text, Slider::Trim(deck)),
+            ("HI", ch.eq[2], color, Slider::Eq(deck, 2)),
+            ("MID", ch.eq[1], color, Slider::Eq(deck, 1)),
+            ("LOW", ch.eq[0], color, Slider::Eq(deck, 0)),
+            (
+                "FILTER",
+                (ch.filter + 1.0) / 2.0,
+                th().filter,
+                Slider::Filter(deck),
+            ),
+        ];
+        let mut rest = column;
+        for (label, value, c, slider) in rows {
+            let (cell, below) = rest.split_top(knob_h, 0.0);
+            self.knob(
+                Area::new(cell.x, cell.y, cell.width, cell.height - self.px(2.0)),
+                label,
+                value,
+                true,
+                c,
+                slider,
+            );
+            rest = below;
+        }
+        let rest = Area::new(
+            rest.x,
+            rest.y + self.px(4.0),
+            rest.width,
+            (rest.height - self.px(4.0)).max(0.0),
+        );
+        let meter_w = self.px(5.0);
+        let fader_w = (rest.width - meter_w - self.px(6.0)).min(self.px(30.0));
+        let pair = Area::new(
+            rest.centre_x() - (fader_w + meter_w + self.px(4.0)) / 2.0,
+            rest.y,
+            fader_w + meter_w + self.px(4.0),
+            rest.height,
+        );
+        let (fader, meter) = pair.split_left(fader_w, self.px(4.0));
+        self.fader(
+            fader,
+            ch.fader,
+            false,
+            false,
+            th().text,
+            Slider::Fader(deck),
+        );
+        self.meter(
+            Area::new(
+                meter.x,
+                meter.y + self.px(6.0),
+                meter.width,
+                (meter.height - self.px(12.0)).max(0.0),
+            ),
+            v.meters[deck.index()],
+        );
+        self.button(cue, "CUE", ch.pfl, th().cue, UiAction::Pfl(deck));
+    }
+
     /// Main and headphone levels, the headphone cue/main blend, split cue and the main
     /// meter.
     fn master_section(&mut self, area: Area, v: &MixerView<'_>) {
@@ -107,7 +214,7 @@ impl Painter {
         let w = self.px(6.0);
         self.meter(
             Area::new(meter.centre_x() - w / 2.0, meter.y, w, meter.height),
-            v.meters[2],
+            v.meters[MAIN_METER],
         );
         let (heading, rest) = rest.split_top(self.px(12.0), self.px(2.0));
         self.bold(heading, "PHONES", 9.0, th().soft_text, Align::Center);

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The beat FX unit: one effect at a time, on deck A, deck B or the main mix, timed in
 //! beats.
 //!

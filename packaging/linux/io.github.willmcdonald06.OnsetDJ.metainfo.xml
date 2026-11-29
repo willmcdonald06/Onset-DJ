@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.willmcdonald06.OnsetDJ</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Onset DJ</name>
+  <summary>Mix music on two or four decks</summary>
+  <developer id="io.github.willmcdonald06">
+    <name>Will McDonald</name>
+  </developer>
+  <description>
+    <p>
+      DJ software with two or four decks, full-width waveforms, sync, key lock, hot
+      cues, loops, live stems, beat effects, a sampler, recording, and MIDI learn for
+      any controller.
+    </p>
+  </description>
+  <launchable type="desktop-id">onset-dj.desktop</launchable>
+  <url type="homepage">https://github.com/willmcdonald06/Onset-DJ</url>
+  <url type="bugtracker">https://github.com/willmcdonald06/Onset-DJ/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-11-29"/>
+  </releases>
+</component>

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Render a track through the engine with each beat FX, to check them by ear, and
 //! report what the FX costs per callback.
 //!

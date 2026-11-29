@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! User preferences: loaded from `settings.toml`, edited on the settings screen and
 //! saved straight away. Command-line options override the file for one run without
 //! being saved into it.
@@ -45,14 +48,26 @@ pub enum DisplayMode {
     Vertical,
     /// For preparing sets: slim waveforms, no deck panels or mixer, a tall browser.
     Browse,
+    /// Four decks: four full-width waveforms stacked on top, compact deck panels two
+    /// a side around a four-channel mixer (as in Rekordbox's 4 Deck Horizontal).
+    FourDeck,
 }
 
 impl DisplayMode {
-    pub const ALL: [DisplayMode; 3] = [
+    pub const ALL: [DisplayMode; 4] = [
         DisplayMode::Classic,
         DisplayMode::Vertical,
         DisplayMode::Browse,
+        DisplayMode::FourDeck,
     ];
+
+    /// How many decks the layout shows.
+    pub fn deck_count(self) -> usize {
+        match self {
+            DisplayMode::FourDeck => 4,
+            _ => 2,
+        }
+    }
 }
 
 /// What the app analyses, and when.
@@ -118,6 +133,9 @@ pub struct Settings {
     /// Starting a loop on a stopped deck starts it playing (Rekordbox does this).
     pub loop_starts_play: bool,
     pub analysis: AnalysisSettings,
+    /// Folders scanned into the library; empty for `~/Music`. Use
+    /// [`Settings::music_folders`] to read them.
+    pub music_folders: Vec<PathBuf>,
     pub sampler: SamplerBank,
 }
 
@@ -138,6 +156,7 @@ impl Default for Settings {
             quantize: true,
             loop_starts_play: false,
             analysis: AnalysisSettings::default(),
+            music_folders: Vec::new(),
             sampler: SamplerBank::default(),
         }
     }
@@ -183,6 +202,24 @@ impl Settings {
         self
     }
 
+    /// The folders to scan: those chosen, else `~/Music` if it exists.
+    pub fn music_folders(&self) -> Vec<PathBuf> {
+        if !self.music_folders.is_empty() {
+            return self.music_folders.clone();
+        }
+        std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join("Music"))
+            .filter(|path| path.is_dir())
+            .into_iter()
+            .collect()
+    }
+
+    /// Scan `folder` too. The default folder stays.
+    pub fn add_music_folder(&mut self, folder: PathBuf) {
+        self.music_folders = self.music_folders();
+        self.music_folders.push(folder);
+    }
+
     /// What to ask the audio backend for. `channels` comes from the command line only.
     pub fn audio(&self, channels: Option<u16>) -> AudioSettings {
         AudioSettings {
@@ -203,6 +240,8 @@ impl Settings {
             true => home.join("Library/Application Support"),
             false => std::env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)
+                // The XDG spec: an empty or relative path counts as not set.
+                .filter(|path| path.is_absolute())
                 .unwrap_or_else(|| home.join(".config")),
         };
         base.join("dj").join("settings.toml")
@@ -282,6 +321,10 @@ impl Settings {
              # Starting a loop on a stopped deck starts it playing (as Rekordbox does).\n\
              loop_starts_play = {loop_starts_play}\n\
              \n\
+             [library]\n\
+             # Folders to scan (empty: ~/Music). USB drives are always added.\n\
+             folders = [{folders}]\n\
+             \n\
              [analysis]\n\
              # Analyse the whole library in the background; false analyses only the\n\
              # tracks you pick (right-click > Analyse) and tracks loaded onto a deck.\n\
@@ -301,7 +344,7 @@ impl Settings {
              # catppuccin-mocha, catppuccin-latte, everforest, nord, dracula,\n\
              # tokyo-night, solarized-dark, rose-pine) or a file in themes/.\n\
              theme = {theme}\n\
-             # \"classic\", \"vertical\" or \"browse\".\n\
+             # \"classic\", \"vertical\", \"browse\" or \"four\" (4 decks).\n\
              layout = \"{layout}\"\n\
              \n\
              [sampler]\n\
@@ -317,6 +360,12 @@ impl Settings {
             key_lock = self.key_lock,
             quantize = self.quantize,
             loop_starts_play = self.loop_starts_play,
+            folders = self
+                .music_folders
+                .iter()
+                .map(|p| toml_string(&p.to_string_lossy()))
+                .collect::<Vec<_>>()
+                .join(", "),
             auto = self.analysis.auto,
             grid = self.analysis.grid,
             key = self.analysis.key,
@@ -362,7 +411,14 @@ struct File {
     decks: DecksFile,
     display: DisplayFile,
     analysis: AnalysisFile,
+    library: LibraryFile,
     sampler: SamplerFile,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LibraryFile {
+    folders: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -465,6 +521,13 @@ impl File {
             .analyzer
             .filter(|p| !p.trim().is_empty())
             .map(PathBuf::from);
+        s.music_folders = self
+            .library
+            .folders
+            .into_iter()
+            .filter(|p| !p.trim().is_empty())
+            .map(PathBuf::from)
+            .collect();
         if let Some(name) = self.display.layout {
             match parse_display_mode(&name) {
                 Some(mode) => s.display_mode = mode,
@@ -554,6 +617,7 @@ pub fn parse_display_mode(value: &str) -> Option<DisplayMode> {
         "classic" | "horizontal" => Some(DisplayMode::Classic),
         "vertical" => Some(DisplayMode::Vertical),
         "browse" | "library" | "prepare" => Some(DisplayMode::Browse),
+        "four" | "4deck" | "4-deck" | "four-deck" | "4" => Some(DisplayMode::FourDeck),
         _ => None,
     }
 }
@@ -563,6 +627,7 @@ fn display_mode_name(mode: DisplayMode) -> &'static str {
         DisplayMode::Classic => "classic",
         DisplayMode::Vertical => "vertical",
         DisplayMode::Browse => "browse",
+        DisplayMode::FourDeck => "four",
     }
 }
 
@@ -676,6 +741,7 @@ mod tests {
                 stems: true,
                 analyzer: Some(PathBuf::from("/opt/dj/analyze.py")),
             },
+            music_folders: vec![PathBuf::from("/music/a \"b\""), PathBuf::from("/mnt/c")],
             sampler: SamplerBank {
                 paths: std::array::from_fn(|i| match i {
                     2 => Some(PathBuf::from("/music/air horn.wav")),

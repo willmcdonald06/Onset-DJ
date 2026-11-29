@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Constant-tempo beatgrid from point events: kick markers, or the beats of a beat
 //! tracker ([`fit_beats`], for the offline analyzer's results and for evaluation).
 //! The track analysis itself uses [`crate::tempo`], which works from every onset.

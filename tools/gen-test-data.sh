@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Will McDonald
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Regenerate the synthetic audio fixtures in test-data/. Needs ffmpeg with libmp3lame.
 # Every file is a generated tone (peak 0.5): no recorded or copyrighted audio.
 #

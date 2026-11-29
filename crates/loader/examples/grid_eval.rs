@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Score the in-app beatgrid against reference beats (from a neural beat tracker):
 //! `cargo run --release -p dj-loader --example grid_eval -- REFS_DIR`, where each
 //! `*.json` in REFS_DIR holds `{"path": …, "beats": [s…], "downbeats": [s…]}`.

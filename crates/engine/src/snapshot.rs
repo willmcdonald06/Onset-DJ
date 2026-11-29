@@ -1,6 +1,9 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! State published by the audio thread for the UI to read.
 
-use crate::deck::{DeckId, DeckSnapshot};
+use crate::deck::{DECKS, DeckId, DeckSnapshot};
 use crate::fx::FxSnapshot;
 use crate::mixer::{ChannelSnapshot, MasterSnapshot};
 
@@ -9,9 +12,9 @@ use crate::mixer::{ChannelSnapshot, MasterSnapshot};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EngineSnapshot {
     pub sample_rate: u32,
-    pub decks: [DeckSnapshot; 2],
+    pub decks: [DeckSnapshot; DECKS],
     /// Mixer channel of each deck.
-    pub channels: [ChannelSnapshot; 2],
+    pub channels: [ChannelSnapshot; DECKS],
     pub master: MasterSnapshot,
     pub fx: FxSnapshot,
     pub quantize: bool,
@@ -41,8 +44,8 @@ impl Default for EngineSnapshot {
     fn default() -> Self {
         Self {
             sample_rate: 48_000,
-            decks: [DeckSnapshot::default(); 2],
-            channels: [ChannelSnapshot::default(); 2],
+            decks: [DeckSnapshot::default(); DECKS],
+            channels: [ChannelSnapshot::default(); DECKS],
             master: MasterSnapshot::default(),
             fx: FxSnapshot::default(),
             quantize: false,

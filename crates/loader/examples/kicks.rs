@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Print kick-detection results for a file: `cargo run --release -p dj-loader --example
 //! kicks -- FILE`. A development aid for tuning the detector on real music.
 

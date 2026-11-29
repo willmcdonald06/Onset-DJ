@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Constant-tempo beatgrid. RT-safe (plain arithmetic).
 
 /// Beats at `anchor + n * period` frames for every integer `n`, at the engine sample

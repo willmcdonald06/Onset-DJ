@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // C interface to Signalsmith Stretch for the dj-stretch crate. Planar buffers:
 // `inputs[c]` / `outputs[c]` point to one channel each.
 #include "signalsmith-stretch.h"

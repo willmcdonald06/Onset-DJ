@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! End-to-end MIDI learn against an unknown controller made of virtual ALSA MIDI ports.
 //! Needs the ALSA sequencer (`/dev/snd/seq`), so it is ignored by default:
 //!

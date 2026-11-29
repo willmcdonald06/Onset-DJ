@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Roland DJ-505 mapping.
 //!
 //! Message numbers come from the MIDI implementation as documented by Mixxx's DJ-505
@@ -480,8 +483,8 @@ impl Mapping for Dj505 {
 
         let phase =
             now.saturating_duration_since(self.blink_epoch).as_millis() / BLINK_PERIOD.as_millis();
-        let blink_on = phase % 2 == 0;
-        for deck in DeckId::ALL {
+        let blink_on = phase.is_multiple_of(2);
+        for deck in DeckId::PAIR {
             let d = deck.index();
             let deck_state = state.deck(deck);
             self.transport[d] = deck_state.transport;

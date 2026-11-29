@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Instanced shapes: filled or outlined rounded rectangles (optionally with a vertical
 // gradient), arcs and triangles. Edges are anti-aliased from a signed distance in
 // pixels, so axis-aligned edges on pixel boundaries stay crisp.

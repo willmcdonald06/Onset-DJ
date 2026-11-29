@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Background library maintenance, on its own thread with its own database connection:
 //!
 //! - **Scanning:** the music folders and any USB drives, for new, changed and removed
@@ -75,6 +78,8 @@ enum Request {
         force: bool,
     },
     Settings(AnalysisSettings),
+    /// Scan these folders from now on.
+    Folders(Vec<PathBuf>),
 }
 
 pub struct LibraryWorker {
@@ -91,10 +96,7 @@ impl LibraryWorker {
         folders: Vec<PathBuf>,
         settings: AnalysisSettings,
     ) -> std::io::Result<Self> {
-        let folders = folders
-            .into_iter()
-            .map(|f| std::fs::canonicalize(&f).unwrap_or(f))
-            .collect();
+        let folders = canonical(folders);
         let (requests, inbox) = mpsc::channel();
         let (outbox, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -155,6 +157,12 @@ impl LibraryWorker {
         let _ = self.requests.send(Request::Analyse { paths, force });
     }
 
+    /// Scan these folders from now on. Tracks in folders left out leave the library's
+    /// lists (their cues stay saved, in case they come back).
+    pub fn set_folders(&self, folders: Vec<PathBuf>) {
+        let _ = self.requests.send(Request::Folders(folders));
+    }
+
     /// Use these analysis settings from now on.
     pub fn set_settings(&self, settings: AnalysisSettings) {
         let _ = self.requests.send(Request::Settings(settings));
@@ -192,6 +200,13 @@ struct Worker {
     /// Whether every track missing stems has been handed to the stems worker (with
     /// automatic analysis and stems on).
     stems_swept: bool,
+}
+
+fn canonical(folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    folders
+        .into_iter()
+        .map(|f| std::fs::canonicalize(&f).unwrap_or(f))
+        .collect()
 }
 
 /// Run this thread at the lowest CPU priority (Linux), so it always gives way.
@@ -282,6 +297,19 @@ impl Worker {
                     }
                     self.stems.set_analyzer(settings.analyzer.clone());
                     self.settings = settings;
+                }
+                Ok(Request::Folders(folders)) => {
+                    let folders = canonical(folders);
+                    for gone in self.folders.iter().filter(|f| !folders.contains(f)) {
+                        if let Err(err) = self.library.mark_missing(gone, &[]) {
+                            tracing::warn!("removing {}: {err}", gone.display());
+                        }
+                    }
+                    self.folders = folders;
+                    self.send(WorkerEvent::Sources(self.sources()));
+                    self.send(WorkerEvent::Changed);
+                    // Also brings back tracks that are in a folder still scanned.
+                    scan_now = true;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -892,6 +920,42 @@ mod tests {
             l.needing_analysis(ANALYSIS_VERSION, 10)
                 .is_ok_and(|left| left.is_empty())
         }));
+        drop(worker);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn folders_can_be_swapped_while_running() {
+        let dir = std::env::temp_dir().join(format!("dj-folders-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data/tone-44k1-stereo.flac");
+        for name in ["a", "b"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::copy(&fixture, dir.join(name).join(format!("{name}.flac"))).unwrap();
+        }
+        let database = dir.join("library.db");
+        let worker = LibraryWorker::spawn(
+            database.clone(),
+            vec![dir.join("a")],
+            AnalysisSettings::default(),
+        )
+        .unwrap();
+        let library = Library::open(&database).unwrap();
+        let names = |l: &Library| -> Vec<String> {
+            let tracks = l.tracks().unwrap_or_default();
+            let mut names: Vec<String> = tracks
+                .iter()
+                .filter_map(|t| Some(t.path.file_name()?.to_string_lossy().into_owned()))
+                .collect();
+            names.sort();
+            names
+        };
+        assert!(wait_for(&library, |l| names(l) == ["a.flac"]));
+        worker.set_folders(vec![dir.join("a"), dir.join("b")]);
+        assert!(wait_for(&library, |l| names(l) == ["a.flac", "b.flac"]));
+        worker.set_folders(vec![dir.join("b")]);
+        assert!(wait_for(&library, |l| names(l) == ["b.flac"]));
         drop(worker);
         let _ = std::fs::remove_dir_all(dir);
     }

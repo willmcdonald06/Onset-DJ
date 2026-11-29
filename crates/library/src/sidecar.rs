@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Analysis sidecars written by the offline analyzer (`tools/analyze`): a JSON file
 //! next to each track, named `<track file name>.dj.json`.
 

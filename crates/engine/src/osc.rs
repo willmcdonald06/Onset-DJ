@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Sine oscillator with a de-click gain ramp. RT-safe.
 
 use std::f32::consts::TAU;

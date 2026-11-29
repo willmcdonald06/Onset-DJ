@@ -1,8 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The browser, always on screen under the decks: sources, crates and playlists on the
 //! left; a toolbar and the track list on the right.
 
 use dj_analysis::{Key as MusicalKey, KeyNotation};
-use dj_engine::DeckId;
+use dj_engine::{DECKS, DeckId};
 use dj_library::CollectionKind;
 use dj_library::MAX_RATING;
 use dj_ui::{Align, Color, Rect, Shape};
@@ -23,9 +26,11 @@ pub struct BrowserView<'a> {
     /// Where Enter loads.
     pub selected_deck: DeckId,
     /// Library ids of the tracks on each deck.
-    pub loaded: [Option<i64>; 2],
-    /// Keys on the decks, to mark compatible ones.
-    pub deck_keys: [Option<MusicalKey>; 2],
+    pub loaded: [Option<i64>; DECKS],
+    /// Keys on the decks on screen, to mark compatible ones.
+    pub deck_keys: [Option<MusicalKey>; DECKS],
+    /// The decks on screen, for the LOAD buttons.
+    pub decks: &'a [DeckId],
     pub notation: KeyNotation,
     /// A track being dragged: its title and the pointer.
     pub drag: Option<(&'a str, (f32, f32))>,
@@ -374,8 +379,12 @@ impl Painter {
         self.hit(search, Control::SearchBox);
 
         let mut rest = rest;
-        for deck in DeckId::ALL {
-            let (button, after) = rest.split_left(self.px(74.0), gap);
+        let load_w = match v.decks.len() > 2 {
+            true => 62.0,
+            false => 74.0,
+        };
+        for &deck in v.decks {
+            let (button, after) = rest.split_left(self.px(load_w), gap);
             let label = format!("LOAD {}", deck_letter(deck));
             self.tinted_button(
                 button,
@@ -682,8 +691,8 @@ impl Painter {
             self.label(cell(x, time_w), time, 12.0, th().soft_text, Align::Right);
         }
         if browser.total() == 0 {
-            let message = "No tracks yet. The library scans ~/Music and USB drives (--music DIR adds \
-                           folders); you can also drop files on a waveform.";
+            let message = "No tracks yet. The library scans ~/Music and USB drives. Drop a folder on the \
+                           window to add it, or a file to load it.";
             let (line, _) = list.split_top(row_h * 2.0, 0.0);
             self.label(
                 line.inset_x(cell_pad),

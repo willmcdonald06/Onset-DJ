@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Command-line arguments. Hand-rolled to keep dependencies small.
 
 use std::path::PathBuf;
@@ -5,6 +8,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, bail};
 use dj_control::ControlSettings;
 
+use crate::brand;
 use crate::settings::{Overrides, parse_key_notation, parse_waveform_style};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +48,9 @@ pub enum Mode {
         all: bool,
     },
     Help,
+    Version,
+    /// Print the licence and the third-party notices.
+    Licence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +101,8 @@ impl Cli {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "-h" | "--help" => cli.mode = Mode::Help,
+                "-V" | "--version" => cli.mode = Mode::Version,
+                "--license" | "--licence" => cli.mode = Mode::Licence,
                 "--list-devices" => cli.mode = Mode::ListDevices,
                 "--list-midi" => cli.mode = Mode::ListMidi,
                 "--midi-monitor" => cli.mode = Mode::MidiMonitor { all: false },
@@ -209,7 +218,7 @@ impl Cli {
                 "--layout" => {
                     let text = value(&mut args, &arg)?;
                     let mode = crate::settings::parse_display_mode(&text).with_context(|| {
-                        format!("--layout takes classic, vertical or browse, not {text:?}")
+                        format!("--layout takes classic, vertical, browse or four, not {text:?}")
                     })?;
                     cli.overrides.display_mode = Some(mode);
                 }
@@ -246,7 +255,7 @@ impl Cli {
                 other if other.starts_with('-') => {
                     bail!("unknown argument {other:?} (try --help)")
                 }
-                _ if cli.files.len() >= 2 => bail!("at most two files (deck A and deck B)"),
+                _ if cli.files.len() >= 4 => bail!("at most four files (decks A to D)"),
                 file => cli.files.push(PathBuf::from(file)),
             }
         }
@@ -269,15 +278,37 @@ fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> anyhow::Result<
     args.next().with_context(|| format!("{flag} needs a value"))
 }
 
-#[allow(clippy::print_stdout)]
+/// Print to stdout. A closed pipe (`dj --help | head`) isn't an error.
+fn print(text: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stdout(), "{text}");
+}
+
+pub fn print_version() {
+    print(&format!(
+        "{} {}\n{}\n\n{}",
+        brand::NAME,
+        brand::VERSION,
+        brand::COPYRIGHT,
+        brand::LEGAL.join("\n")
+    ));
+}
+
+pub fn print_licence() {
+    print(include_str!("../../../NOTICE"));
+    print(include_str!("../../../LICENSE"));
+    print(include_str!("../../../THIRD-PARTY-NOTICES.md"));
+}
+
 pub fn print_help() {
-    println!(
-        "Onset DJ — two-deck DJ software
+    print(
+        "Onset DJ — DJ software for two or four decks
 
-USAGE: dj [OPTIONS] [FILE_A] [FILE_B]
+USAGE: dj [OPTIONS] [FILE_A] [FILE_B] [FILE_C] [FILE_D]
 
-Files given on the command line load onto deck A and deck B. In the window, drop a
-file onto it to load it onto the selected deck.
+Files given on the command line load onto decks A, B, C and D in turn (C and D show
+in the 4-deck layout). In the window, drop a file onto it to load it onto the
+selected deck.
 
 OPTIONS:
   --settings FILE      Settings file. Default: ~/.config/dj/settings.toml (macOS:
@@ -300,12 +331,14 @@ OPTIONS:
                        through and lets go at three quarters;
                        --screenshot-right-click X,Y right-clicks after that,
                        and --screenshot-move X,Y then moves the pointer
-  --music DIR          Music folder to scan into the library (repeatable). Default:
+  --music DIR          Music folder to scan into the library, for this run
+                       (repeatable). Default: the folders in the settings, else
                        ~/Music. USB drives are added when plugged in
   --theme NAME         Theme for this run: a built-in one (dark, gruvbox,
                        catppuccin, everforest, nord...) or a file in themes/
                        next to the settings file
-  --layout MODE        Screen layout for this run: classic, vertical or browse
+  --layout MODE        Screen layout for this run: classic, vertical, browse or
+                       four (4 decks)
   --write-theme NAME   Write themes/NAME.toml (every colour, from the current
                        built-in theme) to edit, then exit. Saved edits show at once
   --recordings DIR     Where REC saves the main output (24-bit WAV). Default:
@@ -325,13 +358,15 @@ OPTIONS:
                        whenever it is plugged in
   --no-midi            Don't use MIDI controllers
   --list-midi          List MIDI ports
-    --midi-monitor       Log incoming MIDI messages and what they map to (filter
+  --midi-monitor       Log incoming MIDI messages and what they map to (filter
                        ports with --midi). Clock ticks are hidden;
                        --midi-monitor-all shows everything
+  --license            Show the licence and the third-party notices
+  -V, --version        Show the version
   -h, --help           Show this help
 
 KEYS (act on the selected deck):
-  Tab          Select deck A / B
+  Tab          Select the next deck
   Space        Play / pause
   C            CUE (hold): at a stopped position, sets the cue and previews it;
                while playing, returns to the cue point and stops
@@ -340,9 +375,8 @@ KEYS (act on the selected deck):
   , / .        Nudge slower / faster (hold to keep bending)
   R            Cycle tempo range (±8%, ±16%, ±50%)
   P            Headphone cue (PFL)
-  E            Eject
-  T            Toggle test tone
-  Esc          Quit"
+  E            Eject (a stopped deck)
+  H            Every other key",
     );
 }
 
@@ -396,7 +430,8 @@ mod tests {
             cli.files,
             vec![PathBuf::from("a.flac"), PathBuf::from("b.mp3")]
         );
-        assert!(parse(&["a", "b", "c"]).is_err());
+        assert_eq!(parse(&["a", "b", "c", "d"]).unwrap().files.len(), 4);
+        assert!(parse(&["a", "b", "c", "d", "e"]).is_err());
     }
 
     #[test]

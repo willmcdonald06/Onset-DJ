@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Decode a file into a [`Track`] at the engine sample rate.
 //!
 //! Not RT-safe; runs on loader threads.

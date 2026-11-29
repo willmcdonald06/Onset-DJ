@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The sampler: one bank of eight slots shared by both decks' pads, played into the
 //! main output.
 //!

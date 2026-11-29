@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A retained-free description of one frame: what to draw, in physical pixels.
 //!
 //! Layers are drawn in this order: [`Scene::rects`], [`Scene::waveforms`],

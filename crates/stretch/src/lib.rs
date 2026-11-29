@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Time-stretching for key lock, behind the [`TimeStretcher`] trait so the algorithm can
 //! be swapped (the spec leaves Rubber Band vs Signalsmith Stretch open until it has
 //! been benchmarked on the CM5).

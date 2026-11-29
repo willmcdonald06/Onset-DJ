@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The tracklist of a recording: what was played and when, written next to the WAV as
 //! `<name>.txt` (timestamps, ready to paste into a mix's description) and `<name>.cue`
 //! (a CUE sheet, so players can skip between tracks). Both are rewritten whenever a
