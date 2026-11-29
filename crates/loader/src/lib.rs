@@ -293,9 +293,10 @@ fn load_track_stems(
 /// How much to lower decode and analysis threads (Linux nice value). They run while
 /// decks play, and must give way to the audio and UI threads: on a four-core Pi a
 /// track's analysis takes a core for several seconds.
+#[cfg(target_os = "linux")]
 const DECODE_NICE: i32 = 10;
 
-/// Lower this thread's priority to [`DECODE_NICE`] (Linux; a no-op elsewhere).
+/// Lower this thread's priority to `DECODE_NICE` (Linux; a no-op elsewhere).
 fn lower_priority() {
     #[cfg(target_os = "linux")]
     {

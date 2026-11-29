@@ -5,7 +5,7 @@
 
 use dj_audio_io::{HISTOGRAM_BUCKETS, StatsSnapshot};
 use dj_engine::{DeckId, FxControl, FxSnapshot, FxTarget};
-use dj_ui::{Align, Rect};
+use dj_ui::{Align, Color, Rect};
 
 use super::deck_view::beats_label;
 use super::layout::{Area, Layout};
@@ -63,6 +63,15 @@ pub struct TopBar<'a> {
     pub fx: FxSnapshot,
     /// Seconds recorded so far, while recording.
     pub recording: Option<f64>,
+}
+
+/// An sRGB byte as the linear value [`Color`] holds.
+fn srgb_to_linear(byte: u8) -> f32 {
+    let c = byte as f32 / 255.0;
+    match c <= 0.04045 {
+        true => c / 12.92,
+        false => ((c + 0.055) / 1.055).powf(2.4),
+    }
 }
 
 impl Painter {
@@ -159,19 +168,26 @@ impl Painter {
 
     /// The product's mark and name, left aligned in `area`.
     fn wordmark(&mut self, area: Area) {
-        let (mark_w, mark_h) = (self.px(17.0), self.px(15.0));
-        let (mark, text) = area.split_left(mark_w, self.px(7.0));
-        let bottom = area.y + (area.height + mark_h) / 2.0;
-        for (i, (x, w, h)) in crate::brand::logo_bars(mark_w, mark_h).enumerate() {
-            let color = match i == crate::brand::LOGO_PEAK {
-                true => th().cue,
-                false => th().text,
-            };
-            self.push(Rect::new(mark.x + x, bottom - h, w, h, color).rounded(w / 2.0));
+        let size = self.px(20.0).round();
+        let (mark, text) = area.split_left(size, self.px(7.0));
+        let (left, top) = (
+            mark.x.round(),
+            (area.y + (area.height - size) / 2.0).round(),
+        );
+        let pixels = crate::brand::mark(size as u32);
+        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+            if pixel[3] == 0 {
+                continue;
+            }
+            let x = left + (i % size as usize) as f32;
+            let y = top + (i / size as usize) as f32;
+            let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(srgb_to_linear);
+            let color = Color::rgba(r, g, b, pixel[3] as f32 / 255.0);
+            self.push(Rect::new(x, y, 1.0, 1.0, color));
         }
-        let (onset, dj) = text.split_left(self.px(47.0), self.px(4.0));
-        self.bold(onset, "ONSET", 14.0, th().strong_text, Align::Left);
-        self.bold(dj, "DJ", 14.0, th().cue, Align::Left);
+        let (onset, dj) = text.split_left(self.px(43.0), self.px(4.0));
+        self.bold(onset, "Onset", 14.0, th().strong_text, Align::Left);
+        self.label(dj, "DJ", 14.0, th().soft_text, Align::Left);
     }
 
     /// The width the effect picker needs.

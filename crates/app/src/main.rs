@@ -139,7 +139,7 @@ fn main() -> anyhow::Result<()> {
             let window = dj_ui::WindowConfig {
                 title: brand::NAME.to_string(),
                 app_id: brand::APP_ID.to_string(),
-                icon: Some((brand::window_icon(128), 128)),
+                icon: Some((brand::mark(128), 128)),
                 fullscreen: cli.fullscreen,
                 prefer_wayland: cli.wayland,
                 ..Default::default()
