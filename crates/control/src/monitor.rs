@@ -12,11 +12,14 @@ use std::time::{Duration, Instant};
 
 use dj_engine::EngineSnapshot;
 
+use crate::learn::MidiInput;
+use crate::preset::Preset;
 use crate::{Mapping, MidiError, MidiMessage, MidiPorts, RawMessage, hex, mapping_for_port};
 
 struct Port {
     ports: MidiPorts,
     mapping: Option<Box<dyn Mapping>>,
+    preset: Option<Preset>,
 }
 
 /// Monitor all MIDI inputs whose name contains `filter` (all inputs if `None`), passing
@@ -47,6 +50,14 @@ pub fn run(
             let _ = sender.send((index, bytes.to_vec()));
         })?;
         let mut mapping = mapping_for_port(&name);
+        let preset = Preset::for_port(&name);
+        if let Some(preset) = &preset {
+            print(&format!(
+                "listening on {name:?} (preset: {})",
+                preset.name()
+            ));
+            preset.on_connect(&mut |bytes| ports.send(bytes));
+        }
         match mapping.as_mut() {
             Some(mapping) => {
                 print(&format!(
@@ -55,9 +66,14 @@ pub fn run(
                 ));
                 mapping.on_connect(&mut |bytes| ports.send(bytes));
             }
-            None => print(&format!("listening on {name:?} (no mapping)")),
+            None if preset.is_none() => print(&format!("listening on {name:?} (no mapping)")),
+            None => {}
         }
-        open.push(Port { ports, mapping });
+        open.push(Port {
+            ports,
+            mapping,
+            preset,
+        });
     }
     if open.is_empty() {
         print("no matching MIDI inputs");
@@ -93,6 +109,13 @@ pub fn run(
                     mapping.on_message(raw, &mut |c| commands.push(c), &mut |e| events.push(e));
                 }
                 let mut mapped = String::new();
+                if let Some(preset) = &port.preset {
+                    let input = MidiInput::from_message(&MidiMessage::parse(&bytes));
+                    match input.and_then(|(input, _, _)| preset.target(input)) {
+                        Some(target) => mapped.push_str(&format!("  → {target}")),
+                        None => mapped.push_str("  (not mapped)"),
+                    }
+                }
                 if !commands.is_empty() {
                     mapped.push_str(&format!("  → {commands:?}"));
                 }

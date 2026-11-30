@@ -5,6 +5,8 @@
 - Windows support.
 - Hot cues have names and colours: right-click a set pad.
 - Import cues, loops and crates from Serato (Settings → Library).
+- Pioneer DDJ-FLX4 (beta).
+- A crossfader.
 - Apple Lossless (ALAC) files.
 - Fixed: ← and → on the Music folders setting removed a folder.
 

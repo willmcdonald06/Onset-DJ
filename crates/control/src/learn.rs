@@ -21,8 +21,8 @@
 use std::path::{Path, PathBuf};
 
 use dj_engine::{
-    ChannelControl, Command, DECKS, DeckAction, DeckId, EngineSnapshot, FxControl, HotCue,
-    MasterControl, STEM_COUNT, SamplerControl, Stem, Transport,
+    ChannelControl, Command, DECKS, DeckAction, DeckId, EngineSnapshot, FxControl, FxTarget,
+    HotCue, MasterControl, STEM_COUNT, SamplerControl, Stem, Transport,
 };
 use serde::{Deserialize, Serialize};
 
@@ -139,6 +139,10 @@ impl PadMode {
         PadMode::Sampler,
     ];
 
+    fn named(name: &str) -> Option<Self> {
+        PadMode::ALL.into_iter().find(|m| m.name() == name.trim())
+    }
+
     /// The name in learned mapping files.
     pub fn name(self) -> &'static str {
         match self {
@@ -167,6 +171,8 @@ pub struct Surface {
     /// to the UI rather than straight to the engine.
     pub pads_to_ui: [bool; DECKS],
     pub jog_touched: [bool; DECKS],
+    /// The controller's FX target switches.
+    pub fx_switches: [bool; DECKS],
 }
 
 /// A function on one deck.
@@ -205,6 +211,20 @@ pub enum DeckTarget {
     Jog,
     /// The jog wheel's touch sensor: a hand on top holds the record to scratch.
     JogTouch,
+    /// A jog wheel that moves quickly through the track.
+    JogSearch,
+    /// Clear this hot cue. 0-based.
+    HotCueClear(u8),
+    /// A pad on a controller whose pads say which mode they are in: switches the deck's
+    /// pads to that mode, then acts as the pad. 0-based.
+    ModePad(PadMode, u8),
+    /// Next tempo range.
+    TempoRange,
+    /// Back to the start of the track.
+    Start,
+    /// Four beats back or forward.
+    JumpBack,
+    JumpForward,
 }
 
 /// A function not tied to a deck.
@@ -224,6 +244,14 @@ pub enum GlobalTarget {
     /// An encoder that moves the browser selection.
     Browse,
     BrowsePress,
+    /// Leave the browser.
+    Back,
+    FxPrevious,
+    FxShorter,
+    FxLonger,
+    /// A switch that sends the FX to a deck; with both A's and B's on, to the main mix.
+    FxSwitch(DeckId),
+    Crossfader,
 }
 
 /// What a learned control does.
@@ -244,7 +272,7 @@ enum Kind {
     Relative,
 }
 
-const DECK_TARGETS: [(&str, DeckTarget); 23] = [
+const DECK_TARGETS: [(&str, DeckTarget); 28] = [
     ("play", DeckTarget::Play),
     ("cue", DeckTarget::Cue),
     ("sync", DeckTarget::Sync),
@@ -268,9 +296,14 @@ const DECK_TARGETS: [(&str, DeckTarget); 23] = [
     ("filter", DeckTarget::Filter),
     ("jog", DeckTarget::Jog),
     ("jog touch", DeckTarget::JogTouch),
+    ("jog search", DeckTarget::JogSearch),
+    ("tempo range", DeckTarget::TempoRange),
+    ("start", DeckTarget::Start),
+    ("jump back", DeckTarget::JumpBack),
+    ("jump forward", DeckTarget::JumpForward),
 ];
 
-const GLOBAL_TARGETS: [(&str, GlobalTarget); 11] = [
+const GLOBAL_TARGETS: [(&str, GlobalTarget); 18] = [
     ("quantize", GlobalTarget::Quantize),
     ("fx on", GlobalTarget::FxOn),
     ("fx next", GlobalTarget::FxNext),
@@ -282,6 +315,13 @@ const GLOBAL_TARGETS: [(&str, GlobalTarget); 11] = [
     ("sampler level", GlobalTarget::SamplerLevel),
     ("browse", GlobalTarget::Browse),
     ("browse press", GlobalTarget::BrowsePress),
+    ("back", GlobalTarget::Back),
+    ("fx previous", GlobalTarget::FxPrevious),
+    ("fx shorter", GlobalTarget::FxShorter),
+    ("fx longer", GlobalTarget::FxLonger),
+    ("fx switch a", GlobalTarget::FxSwitch(DeckId::A)),
+    ("fx switch b", GlobalTarget::FxSwitch(DeckId::B)),
+    ("crossfader", GlobalTarget::Crossfader),
 ];
 
 impl std::fmt::Display for Target {
@@ -290,7 +330,13 @@ impl std::fmt::Display for Target {
             Target::Deck(deck, DeckTarget::HotCue(n)) => {
                 write!(f, "deck {deck:?} hot cue {}", n + 1)
             }
+            Target::Deck(deck, DeckTarget::HotCueClear(n)) => {
+                write!(f, "deck {deck:?} clear hot cue {}", n + 1)
+            }
             Target::Deck(deck, DeckTarget::Pad(n)) => write!(f, "deck {deck:?} pad {}", n + 1),
+            Target::Deck(deck, DeckTarget::ModePad(mode, n)) => {
+                write!(f, "deck {deck:?} pad {} as {}", n + 1, mode.name())
+            }
             Target::Deck(deck, DeckTarget::PadMode(mode)) => {
                 write!(f, "deck {deck:?} pad mode {}", mode.name())
             }
@@ -336,10 +382,20 @@ impl std::str::FromStr for Target {
             if let Some(n) = name.strip_prefix("hot cue ").and_then(pad) {
                 return Ok(Target::Deck(deck, DeckTarget::HotCue(n)));
             }
+            if let Some(n) = name.strip_prefix("clear hot cue ").and_then(pad) {
+                return Ok(Target::Deck(deck, DeckTarget::HotCueClear(n)));
+            }
+            if let Some((n, mode)) = name
+                .strip_prefix("pad ")
+                .and_then(|rest| rest.split_once(" as "))
+            {
+                return match (pad(n), PadMode::named(mode)) {
+                    (Some(n), Some(mode)) => Ok(Target::Deck(deck, DeckTarget::ModePad(mode, n))),
+                    _ => Err(format!("{text:?} isn't \"pad 1-8 as MODE\"")),
+                };
+            }
             if let Some(mode) = name.strip_prefix("pad mode ") {
-                return PadMode::ALL
-                    .into_iter()
-                    .find(|m| m.name() == mode.trim())
+                return PadMode::named(mode)
                     .map(|m| Target::Deck(deck, DeckTarget::PadMode(m)))
                     .ok_or_else(|| format!("{text:?}: no pad mode {mode:?}"));
             }
@@ -366,9 +422,8 @@ impl std::str::FromStr for Target {
 impl Target {
     fn kind(self) -> Kind {
         match self {
-            Target::Deck(_, DeckTarget::Jog) | Target::Global(GlobalTarget::Browse) => {
-                Kind::Relative
-            }
+            Target::Deck(_, DeckTarget::Jog | DeckTarget::JogSearch)
+            | Target::Global(GlobalTarget::Browse) => Kind::Relative,
             Target::Deck(
                 _,
                 DeckTarget::Tempo
@@ -384,7 +439,8 @@ impl Target {
                 | GlobalTarget::MainLevel
                 | GlobalTarget::PhonesLevel
                 | GlobalTarget::CueMix
-                | GlobalTarget::SamplerLevel,
+                | GlobalTarget::SamplerLevel
+                | GlobalTarget::Crossfader,
             ) => Kind::Level,
             _ => Kind::Button,
         }
@@ -407,12 +463,13 @@ impl Target {
         }
     }
 
-    /// Act on the control's new value. `value` is 0..1; `raw` the 7-bit value (for
-    /// relative encoders).
-    fn act(
+    /// Act on the control's new value: `value` is 0..1, and `steps` how far a relative
+    /// encoder turned.
+    pub(crate) fn act(
         self,
         value: f32,
-        raw: u8,
+        steps: i32,
+        feel: &JogFeel,
         surface: &mut Surface,
         emit: &mut dyn FnMut(Command),
         ui: &mut dyn FnMut(UiEvent),
@@ -469,15 +526,39 @@ impl Target {
                 DeckTarget::EqMid => emit(channel(d, ChannelControl::EqMid(value))),
                 DeckTarget::EqHigh => emit(channel(d, ChannelControl::EqHigh(value))),
                 DeckTarget::Filter => emit(channel(d, ChannelControl::Filter(centred))),
+                DeckTarget::ModePad(mode, n) => {
+                    if pressed && surface.pad_mode[d.index()] != mode {
+                        surface.pad_mode[d.index()] = mode;
+                        ui(UiEvent::PadMode(d, mode));
+                    }
+                    press_pad(d, n as usize, pressed, surface, emit, ui);
+                }
+                DeckTarget::HotCueClear(n) if pressed => {
+                    emit(deck(d, DeckAction::HotCueClear(n as usize)))
+                }
+                DeckTarget::TempoRange if pressed => emit(deck(d, DeckAction::CycleTempoRange)),
+                DeckTarget::Start if pressed => emit(deck(d, DeckAction::JumpTo { frame: 0.0 })),
+                DeckTarget::JumpBack if pressed => {
+                    emit(deck(d, DeckAction::BeatJump { beats: -4.0 }))
+                }
+                DeckTarget::JumpForward if pressed => {
+                    emit(deck(d, DeckAction::BeatJump { beats: 4.0 }))
+                }
+                DeckTarget::JogSearch if steps != 0 => emit(deck(
+                    d,
+                    DeckAction::SeekBy {
+                        seconds: steps as f32 * feel.scratch_seconds * SEARCH_SPEED,
+                    },
+                )),
                 DeckTarget::Jog => {
-                    let steps = relative_steps(raw) as f32;
+                    let steps = steps as f32;
                     if steps != 0.0 {
                         let action = match surface.jog_touched[d.index()] {
                             true => DeckAction::ScratchMove {
-                                seconds: steps * JOG_SCRATCH_SECONDS,
+                                seconds: steps * feel.scratch_seconds,
                             },
                             false => DeckAction::Nudge {
-                                amount: steps * JOG_NUDGE,
+                                amount: steps * feel.nudge,
                             },
                         };
                         emit(deck(d, action));
@@ -503,8 +584,26 @@ impl Target {
                 GlobalTarget::SamplerLevel => {
                     emit(Command::Sampler(SamplerControl::SetLevel(value)))
                 }
+                GlobalTarget::Back if pressed => ui(UiEvent::Back),
+                GlobalTarget::FxPrevious if pressed => emit(Command::Fx(FxControl::StepKind(-1))),
+                GlobalTarget::FxShorter if pressed => emit(Command::Fx(FxControl::StepBeats(-1))),
+                GlobalTarget::FxLonger if pressed => emit(Command::Fx(FxControl::StepBeats(1))),
+                GlobalTarget::FxSwitch(d) => {
+                    surface.fx_switches[d.index()] = pressed;
+                    let on = surface.fx_switches;
+                    let target = match (on[DeckId::A.index()], on[DeckId::B.index()]) {
+                        (true, true) => Some(FxTarget::Main),
+                        (true, false) => Some(FxTarget::Deck(DeckId::A)),
+                        (false, true) => Some(FxTarget::Deck(DeckId::B)),
+                        // Between positions.
+                        (false, false) => None,
+                    };
+                    if let Some(target) = target {
+                        emit(Command::Fx(FxControl::SetTarget(target)));
+                    }
+                }
+                GlobalTarget::Crossfader => emit(Command::Master(MasterControl::Crossfader(value))),
                 GlobalTarget::Browse => {
-                    let steps = relative_steps(raw);
                     if steps != 0 {
                         ui(UiEvent::Browse(steps));
                     }
@@ -516,36 +615,31 @@ impl Target {
     }
 
     /// Whether the target's LED should be lit, for targets that have a state.
-    fn lit(self, state: &EngineSnapshot, surface: &Surface) -> Option<bool> {
+    pub(crate) fn lit(self, state: &EngineSnapshot, surface: &Surface) -> Option<bool> {
         match self {
             Target::Deck(deck, target) => {
                 let d = state.deck(deck);
                 match target {
-                    DeckTarget::Pad(n) => {
-                        let n = n as usize;
-                        Some(match surface.pad_mode[deck.index()] {
-                            PadMode::HotCue => d.hot_cues.get(n).is_some_and(HotCue::is_set),
-                            PadMode::Roll => d.rolling,
-                            PadMode::Jump | PadMode::Grid => false,
-                            PadMode::Stems => {
-                                let stem = n % STEM_COUNT;
-                                match n < STEM_COUNT {
-                                    true => !d.stems.muted[stem],
-                                    false => {
-                                        (0..STEM_COUNT).all(|s| d.stems.muted[s] == (s != stem))
-                                    }
-                                }
-                            }
-                            PadMode::Sampler => {
-                                state.sampler.slots.get(n).is_some_and(|s| s.playing)
-                            }
-                        })
-                    }
+                    DeckTarget::Pad(n) => Some(pad_lit(
+                        surface.pad_mode[deck.index()],
+                        n as usize,
+                        deck,
+                        state,
+                    )),
+                    DeckTarget::ModePad(mode, n) => Some(pad_lit(mode, n as usize, deck, state)),
+                    // On the cue point, or being held.
+                    DeckTarget::Cue => Some(
+                        d.track.is_some()
+                            && (d.transport == Transport::CuePreview
+                                || (d.transport == Transport::Stopped && d.position == d.cue)),
+                    ),
+                    DeckTarget::LoopIn => Some(d.loop_in.is_some() || d.loop_active),
+                    DeckTarget::LoopOut => Some(d.loop_active),
                     DeckTarget::PadMode(mode) => Some(surface.pad_mode[deck.index()] == mode),
                     DeckTarget::Play => Some(d.transport == Transport::Playing),
                     DeckTarget::Sync => Some(d.sync_lock),
                     DeckTarget::KeyLock => Some(d.key_lock),
-                    DeckTarget::HotCue(n) => {
+                    DeckTarget::HotCue(n) | DeckTarget::HotCueClear(n) => {
                         Some(d.hot_cues.get(n as usize).is_some_and(HotCue::is_set))
                     }
                     DeckTarget::Loop | DeckTarget::Reloop => Some(d.loop_active),
@@ -571,6 +665,44 @@ impl Target {
     }
 }
 
+/// Whether a pad's light is on, in a pad mode.
+fn pad_lit(mode: PadMode, n: usize, deck: DeckId, state: &EngineSnapshot) -> bool {
+    let d = state.deck(deck);
+    match mode {
+        PadMode::HotCue => d.hot_cues.get(n).is_some_and(HotCue::is_set),
+        PadMode::Roll => d.rolling,
+        PadMode::Jump | PadMode::Grid => false,
+        PadMode::Stems => {
+            let stem = n % STEM_COUNT;
+            match n < STEM_COUNT {
+                true => !d.stems.muted[stem],
+                false => (0..STEM_COUNT).all(|s| d.stems.muted[s] == (s != stem)),
+            }
+        }
+        PadMode::Sampler => state.sampler.slots.get(n).is_some_and(|s| s.playing),
+    }
+}
+
+/// How a controller's jog wheels feel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JogFeel {
+    /// Track time per step while scratching.
+    pub scratch_seconds: f32,
+    /// Tempo bend per step.
+    pub nudge: f32,
+}
+
+impl Default for JogFeel {
+    fn default() -> Self {
+        Self {
+            scratch_seconds: JOG_SCRATCH_SECONDS,
+            nudge: JOG_NUDGE,
+        }
+    }
+}
+
+/// How much faster than scratching a searching jog wheel moves through the track.
+const SEARCH_SPEED: f32 = 8.0;
 /// Tempo bend per jog step.
 const JOG_NUDGE: f32 = 0.002;
 /// Track time per jog step while scratching: a record at 45 rpm on a platter sending
@@ -741,7 +873,7 @@ impl Learned {
         let body = toml::to_string(&file).map_err(std::io::Error::other)?;
         let text = format!(
             "# Learned MIDI mapping for {:?}, written by MIDI learn. Edit freely:\n\
-             # midi is \"note CH NUM\", \"cc CH NUM\" or \"pitch CH\"; see the README for\n\
+             # midi is \"note CH NUM\", \"cc CH NUM\" or \"pitch CH\"; see docs/MANUAL.md for\n\
              # the action names.\n\n{body}",
             self.port
         );
@@ -765,7 +897,9 @@ impl Learned {
         let Some(binding) = self.bindings.iter().find(|b| b.input == input) else {
             return false;
         };
-        binding.target.act(value, raw, surface, emit, ui);
+        let steps = relative_steps(raw);
+        let feel = JogFeel::default();
+        binding.target.act(value, steps, &feel, surface, emit, ui);
         true
     }
 

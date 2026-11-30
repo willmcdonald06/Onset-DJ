@@ -1,0 +1,530 @@
+# SPDX-FileCopyrightText: 2026 Will McDonald
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Pioneer DDJ-FLX4. Message numbers as documented by Mixxx's mapping (used as a reference
+# only). Decks send on MIDI channels 1 and 2, the mixer and browser on 7, the beat FX on
+# 5 and 6, and the pads on 8 to 11: each deck has a channel for its pads and one for them
+# under SHIFT, and every pad mode has notes of its own.
+#
+# The master and headphone level knobs work on the controller itself. Not mapped: Smart
+# CFX and Smart Fader (which have no counterpart here), and holding BEAT SYNC.
+
+name = "Pioneer DDJ-FLX4"
+ports = ["ddj-flx4"]
+# Asks for the position of every fader and knob.
+connect = ["F0 00 40 05 00 00 04 05 00 50 02 F7"]
+
+[jog]
+ticks_per_turn = 720
+rpm = 33.333333
+nudge = 0.0015
+
+# Browser and mixer.
+
+[[bindings]]
+midi = "cc 7 0x40"
+action = "browse"
+
+[[bindings]]
+midi = "cc 7 0x64"
+action = "browse"
+
+[[bindings]]
+midi = "note 7 0x41"
+action = "browse press"
+
+[[bindings]]
+midi = "note 7 0x42"
+action = "back"
+
+[[bindings]]
+midi = "cc 7 0x1F"
+action = "crossfader"
+lsb = "cc 7 0x3F"
+
+[[bindings]]
+midi = "cc 7 0x0C"
+action = "cue mix"
+lsb = "cc 7 0x2C"
+
+# Beat FX. The channel switch sends on both channels in its middle position.
+
+[[bindings]]
+midi = "note 5 0x63"
+action = "fx next"
+
+[[bindings]]
+midi = "note 5 0x64"
+action = "fx previous"
+
+[[bindings]]
+midi = "note 5 0x4A"
+action = "fx shorter"
+
+[[bindings]]
+midi = "note 5 0x4B"
+action = "fx longer"
+
+[[bindings]]
+midi = "note 5 0x10"
+action = "fx switch a"
+
+[[bindings]]
+midi = "note 6 0x11"
+action = "fx switch b"
+
+[[bindings]]
+midi = "cc 5 0x02"
+action = "fx level"
+
+[[bindings]]
+midi = "note 5 0x47"
+action = "fx on"
+
+[[bindings]]
+midi = "note 6 0x47"
+action = "fx on"
+
+[[bindings]]
+midi = "note 5 0x43"
+action = "fx tap"
+
+[[bindings]]
+midi = "note 6 0x43"
+action = "fx tap"
+
+# Deck A.
+
+[[bindings]]
+midi = "note 1 0x0B"
+action = "deck A play"
+also_lights = ["note 1 0x47"]
+
+[[bindings]]
+midi = "note 1 0x0E"
+action = "deck A reverse"
+
+[[bindings]]
+midi = "note 1 0x0C"
+action = "deck A cue"
+
+[[bindings]]
+midi = "note 1 0x48"
+action = "deck A start"
+
+[[bindings]]
+midi = "note 1 0x58"
+action = "deck A sync"
+
+[[bindings]]
+midi = "note 1 0x60"
+action = "deck A tempo range"
+
+[[bindings]]
+midi = "note 1 0x36"
+action = "deck A jog touch"
+
+[[bindings]]
+midi = "note 1 0x10"
+action = "deck A loop in"
+
+[[bindings]]
+midi = "note 1 0x11"
+action = "deck A loop out"
+
+[[bindings]]
+midi = "note 1 0x4C"
+action = "deck A loop halve"
+
+[[bindings]]
+midi = "note 1 0x4E"
+action = "deck A loop double"
+
+[[bindings]]
+midi = "note 1 0x4D"
+action = "deck A reloop"
+
+[[bindings]]
+midi = "note 1 0x50"
+action = "deck A loop"
+
+[[bindings]]
+midi = "note 1 0x51"
+action = "deck A loop halve"
+
+[[bindings]]
+midi = "note 1 0x53"
+action = "deck A loop double"
+
+[[bindings]]
+midi = "note 1 0x3E"
+action = "deck A jump back"
+
+[[bindings]]
+midi = "note 1 0x3D"
+action = "deck A jump forward"
+
+[[bindings]]
+midi = "note 1 0x54"
+action = "deck A headphone cue"
+
+[[bindings]]
+midi = "note 1 0x68"
+action = "quantize"
+
+[[bindings]]
+midi = "note 7 0x46"
+action = "deck A load"
+
+[[bindings]]
+midi = "cc 1 0x22"
+action = "deck A jog"
+
+[[bindings]]
+midi = "cc 1 0x23"
+action = "deck A jog"
+
+[[bindings]]
+midi = "cc 1 0x21"
+action = "deck A jog"
+
+[[bindings]]
+midi = "cc 1 0x29"
+action = "deck A jog search"
+
+[[bindings]]
+midi = "cc 1 0x00"
+action = "deck A tempo"
+lsb = "cc 1 0x20"
+invert = true
+
+[[bindings]]
+midi = "cc 1 0x04"
+action = "deck A trim"
+lsb = "cc 1 0x24"
+
+[[bindings]]
+midi = "cc 1 0x07"
+action = "deck A eq high"
+lsb = "cc 1 0x27"
+
+[[bindings]]
+midi = "cc 1 0x0B"
+action = "deck A eq mid"
+lsb = "cc 1 0x2B"
+
+[[bindings]]
+midi = "cc 1 0x0F"
+action = "deck A eq low"
+lsb = "cc 1 0x2F"
+
+[[bindings]]
+midi = "cc 1 0x13"
+action = "deck A fader"
+lsb = "cc 1 0x33"
+
+[[bindings]]
+midi = "cc 7 0x17"
+action = "deck A filter"
+lsb = "cc 7 0x37"
+
+# Pad mode buttons, and under SHIFT.
+
+[[bindings]]
+midi = "note 1 0x1B"
+action = "deck A pad mode hot cue"
+
+[[bindings]]
+midi = "note 1 0x1E"
+action = "deck A pad mode roll"
+
+[[bindings]]
+midi = "note 1 0x20"
+action = "deck A pad mode jump"
+
+[[bindings]]
+midi = "note 1 0x22"
+action = "deck A pad mode sampler"
+
+[[bindings]]
+midi = "note 1 0x69"
+action = "deck A pad mode stems"
+
+[[bindings]]
+midi = "note 1 0x6B"
+action = "deck A pad mode stems"
+
+[[bindings]]
+midi = "note 1 0x6D"
+action = "deck A pad mode roll"
+
+[[bindings]]
+midi = "note 1 0x6F"
+action = "deck A pad mode grid"
+
+[[pads]]
+first = "note 8 0x00"
+deck = "A"
+mode = "hot cue"
+
+[[pads]]
+first = "note 8 0x10"
+deck = "A"
+mode = "roll"
+
+[[pads]]
+first = "note 8 0x20"
+deck = "A"
+mode = "jump"
+
+[[pads]]
+first = "note 8 0x30"
+deck = "A"
+mode = "sampler"
+
+[[pads]]
+first = "note 8 0x40"
+deck = "A"
+mode = "stems"
+
+[[pads]]
+first = "note 8 0x50"
+deck = "A"
+mode = "stems"
+
+[[pads]]
+first = "note 8 0x60"
+deck = "A"
+mode = "roll"
+
+[[pads]]
+first = "note 8 0x70"
+deck = "A"
+mode = "grid"
+
+[[pads]]
+first = "note 9 0x00"
+deck = "A"
+mode = "clear hot cue"
+
+[[meters]]
+midi = "cc 1 0x02"
+deck = "A"
+
+# Deck B.
+
+[[bindings]]
+midi = "note 2 0x0B"
+action = "deck B play"
+also_lights = ["note 2 0x47"]
+
+[[bindings]]
+midi = "note 2 0x0E"
+action = "deck B reverse"
+
+[[bindings]]
+midi = "note 2 0x0C"
+action = "deck B cue"
+
+[[bindings]]
+midi = "note 2 0x48"
+action = "deck B start"
+
+[[bindings]]
+midi = "note 2 0x58"
+action = "deck B sync"
+
+[[bindings]]
+midi = "note 2 0x60"
+action = "deck B tempo range"
+
+[[bindings]]
+midi = "note 2 0x36"
+action = "deck B jog touch"
+
+[[bindings]]
+midi = "note 2 0x10"
+action = "deck B loop in"
+
+[[bindings]]
+midi = "note 2 0x11"
+action = "deck B loop out"
+
+[[bindings]]
+midi = "note 2 0x4C"
+action = "deck B loop halve"
+
+[[bindings]]
+midi = "note 2 0x4E"
+action = "deck B loop double"
+
+[[bindings]]
+midi = "note 2 0x4D"
+action = "deck B reloop"
+
+[[bindings]]
+midi = "note 2 0x50"
+action = "deck B loop"
+
+[[bindings]]
+midi = "note 2 0x51"
+action = "deck B loop halve"
+
+[[bindings]]
+midi = "note 2 0x53"
+action = "deck B loop double"
+
+[[bindings]]
+midi = "note 2 0x3E"
+action = "deck B jump back"
+
+[[bindings]]
+midi = "note 2 0x3D"
+action = "deck B jump forward"
+
+[[bindings]]
+midi = "note 2 0x54"
+action = "deck B headphone cue"
+
+[[bindings]]
+midi = "note 2 0x68"
+action = "quantize"
+
+[[bindings]]
+midi = "note 7 0x47"
+action = "deck B load"
+
+[[bindings]]
+midi = "cc 2 0x22"
+action = "deck B jog"
+
+[[bindings]]
+midi = "cc 2 0x23"
+action = "deck B jog"
+
+[[bindings]]
+midi = "cc 2 0x21"
+action = "deck B jog"
+
+[[bindings]]
+midi = "cc 2 0x29"
+action = "deck B jog search"
+
+[[bindings]]
+midi = "cc 2 0x00"
+action = "deck B tempo"
+lsb = "cc 2 0x20"
+invert = true
+
+[[bindings]]
+midi = "cc 2 0x04"
+action = "deck B trim"
+lsb = "cc 2 0x24"
+
+[[bindings]]
+midi = "cc 2 0x07"
+action = "deck B eq high"
+lsb = "cc 2 0x27"
+
+[[bindings]]
+midi = "cc 2 0x0B"
+action = "deck B eq mid"
+lsb = "cc 2 0x2B"
+
+[[bindings]]
+midi = "cc 2 0x0F"
+action = "deck B eq low"
+lsb = "cc 2 0x2F"
+
+[[bindings]]
+midi = "cc 2 0x13"
+action = "deck B fader"
+lsb = "cc 2 0x33"
+
+[[bindings]]
+midi = "cc 7 0x18"
+action = "deck B filter"
+lsb = "cc 7 0x38"
+
+# Pad mode buttons, and under SHIFT.
+
+[[bindings]]
+midi = "note 2 0x1B"
+action = "deck B pad mode hot cue"
+
+[[bindings]]
+midi = "note 2 0x1E"
+action = "deck B pad mode roll"
+
+[[bindings]]
+midi = "note 2 0x20"
+action = "deck B pad mode jump"
+
+[[bindings]]
+midi = "note 2 0x22"
+action = "deck B pad mode sampler"
+
+[[bindings]]
+midi = "note 2 0x69"
+action = "deck B pad mode stems"
+
+[[bindings]]
+midi = "note 2 0x6B"
+action = "deck B pad mode stems"
+
+[[bindings]]
+midi = "note 2 0x6D"
+action = "deck B pad mode roll"
+
+[[bindings]]
+midi = "note 2 0x6F"
+action = "deck B pad mode grid"
+
+[[pads]]
+first = "note 10 0x00"
+deck = "B"
+mode = "hot cue"
+
+[[pads]]
+first = "note 10 0x10"
+deck = "B"
+mode = "roll"
+
+[[pads]]
+first = "note 10 0x20"
+deck = "B"
+mode = "jump"
+
+[[pads]]
+first = "note 10 0x30"
+deck = "B"
+mode = "sampler"
+
+[[pads]]
+first = "note 10 0x40"
+deck = "B"
+mode = "stems"
+
+[[pads]]
+first = "note 10 0x50"
+deck = "B"
+mode = "stems"
+
+[[pads]]
+first = "note 10 0x60"
+deck = "B"
+mode = "roll"
+
+[[pads]]
+first = "note 10 0x70"
+deck = "B"
+mode = "grid"
+
+[[pads]]
+first = "note 11 0x00"
+deck = "B"
+mode = "clear hot cue"
+
+[[meters]]
+midi = "cc 2 0x02"
+deck = "B"

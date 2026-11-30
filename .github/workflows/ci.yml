@@ -48,3 +48,18 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --workspace --no-fail-fast
+      # The Windows download, for trying a build before it's released.
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: tools/package.sh
+        env:
+          # Warnings were errors above; this is a separate build.
+          RUSTFLAGS: ""
+      - name: Keep the Windows download
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: onset-dj-windows
+          path: dist/*.zip
+          retention-days: 14

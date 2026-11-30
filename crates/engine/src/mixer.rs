@@ -59,6 +59,9 @@ pub enum MasterControl {
     CueMix(f32),
     /// Cue (mono) in the left ear, main (mono) in the right.
     SplitCue(bool),
+    /// 0 is all the way to the left decks (A and C), 1 to the right (B and D). In the
+    /// middle every deck is at full level.
+    Crossfader(f32),
 }
 
 /// Control positions and meter of one channel, for the UI and LEDs.
@@ -93,6 +96,7 @@ pub struct MasterSnapshot {
     pub phones_level: f32,
     pub cue_mix: f32,
     pub split_cue: bool,
+    pub crossfader: f32,
     pub phones_peak: f32,
 }
 
@@ -103,6 +107,7 @@ impl Default for MasterSnapshot {
             phones_level: 1.0,
             cue_mix: 0.0,
             split_cue: false,
+            crossfader: 0.5,
             phones_peak: 0.0,
         }
     }
@@ -125,6 +130,16 @@ pub fn knob_gain(value: f32, max_db: f32) -> f32 {
 pub fn fader_gain(value: f32) -> f32 {
     let value = value.clamp(0.0, 1.0);
     value * value
+}
+
+/// The crossfader's gain for the decks on the left or the right: full up to the middle,
+/// then down to silence at the far end.
+fn crossfader_gain(position: f32, left: bool) -> f32 {
+    let towards = match left {
+        true => 1.0 - position,
+        false => position,
+    };
+    fader_gain((towards * 2.0).min(1.0))
 }
 
 pub fn db_to_gain(db: f32) -> f32 {
@@ -312,6 +327,8 @@ pub struct Mixer {
     main_level: Smoothed,
     phones_level: Smoothed,
     cue_mix: Smoothed,
+    /// The crossfader's gains: left decks, right decks.
+    crossfade: [Smoothed; 2],
 }
 
 impl Mixer {
@@ -326,6 +343,8 @@ impl Mixer {
             main_level: Smoothed::new(sr, fader_gain(master.main_level)),
             phones_level: Smoothed::new(sr, fader_gain(master.phones_level)),
             cue_mix: Smoothed::new(sr, master.cue_mix),
+            crossfade: [true, false]
+                .map(|left| Smoothed::new(sr, crossfader_gain(master.crossfader, left))),
         }
     }
 
@@ -350,6 +369,13 @@ impl Mixer {
                 self.cue_mix.set(self.master.cue_mix);
             }
             MasterControl::SplitCue(on) => self.master.split_cue = on,
+            MasterControl::Crossfader(v) => {
+                let position = v.clamp(0.0, 1.0);
+                self.master.crossfader = position;
+                for (gain, left) in self.crossfade.iter_mut().zip([true, false]) {
+                    gain.set(crossfader_gain(position, left));
+                }
+            }
         }
     }
 
@@ -385,6 +411,7 @@ impl Mixer {
         let mut main = (0.0, 0.0);
         let mut cue = (0.0, 0.0);
         let fx_target = self.fx.target();
+        let crossfade = [self.crossfade[0].tick(), self.crossfade[1].tick()];
         for (i, (channel, input)) in self.channels.iter_mut().zip(decks).enumerate() {
             let has_fx = fx_target == FxTarget::Deck(DeckId::ALL[i]);
             if !self.active[i] {
@@ -392,8 +419,9 @@ impl Mixer {
                 // switch to another target (which fades first) can finish.
                 if has_fx {
                     let tail = self.fx.process((0.0, 0.0));
-                    main.0 += tail.0;
-                    main.1 += tail.1;
+                    let gain = crossfade[side(i)];
+                    main.0 += tail.0 * gain;
+                    main.1 += tail.1 * gain;
                 }
                 continue;
             }
@@ -401,8 +429,11 @@ impl Mixer {
             if has_fx {
                 post = self.fx.process(post);
             }
-            main.0 += post.0;
-            main.1 += post.1;
+            // After the channel's fader and FX, as on a club mixer; the headphone cue
+            // doesn't go through it.
+            let gain = crossfade[side(i)];
+            main.0 += post.0 * gain;
+            main.1 += post.1 * gain;
             cue.0 += send.0;
             cue.1 += send.1;
         }
@@ -436,6 +467,14 @@ impl Mixer {
 
     pub fn master_snapshot(&self) -> MasterSnapshot {
         self.master
+    }
+}
+
+/// Which crossfader gain a channel has: 0 left, 1 right.
+fn side(channel: usize) -> usize {
+    match DeckId::ALL[channel].is_left() {
+        true => 0,
+        false => 1,
     }
 }
 
@@ -523,6 +562,26 @@ mod tests {
             mixer.process([silent; DECKS]);
         }
         assert_eq!(mixer.fx.target(), FxTarget::Deck(DeckId::A));
+    }
+
+    #[test]
+    fn the_crossfader_cuts_each_side_but_not_the_cue() {
+        let mut mixer = Mixer::new(SR);
+        mixer.apply_channel(1, ChannelControl::Pfl(true));
+        let decks = [(0.1, 0.1), (0.2, 0.2), (0.3, 0.3), (0.05, 0.05)];
+        let mut main_at = |position: f32| {
+            mixer.apply_master(MasterControl::Crossfader(position));
+            let mut out = mixer.process(decks);
+            for _ in 1..SR as usize {
+                out = mixer.process(decks);
+            }
+            (out.main.0, out.phones.0)
+        };
+        for (position, expected) in [(0.5, 0.65), (0.0, 0.4), (1.0, 0.25), (0.25, 0.4625)] {
+            let (main, phones) = main_at(position);
+            assert!((main - expected).abs() < 1e-3, "{position}: {main}");
+            assert!((phones - 0.2).abs() < 1e-3, "{position}: {phones}");
+        }
     }
 
     #[test]

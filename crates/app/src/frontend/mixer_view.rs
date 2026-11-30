@@ -31,7 +31,7 @@ impl Painter {
             return self.mixer_four(v);
         }
         self.panel(v.area);
-        let inner = v.area.inset(self.px(8.0));
+        let inner = self.crossfader_below(v.area.inset(self.px(8.0)), &v);
         let gap = self.px(6.0);
         let strip_w = self.px(102.0);
         let (a, rest) = inner.split_left(strip_w, gap);
@@ -39,6 +39,35 @@ impl Painter {
         self.channel_strip(DeckId::A, a, &v);
         self.channel_strip(DeckId::B, b, &v);
         self.master_section(centre, &v);
+    }
+
+    /// The crossfader along the bottom of `area`; returns what's left above it.
+    fn crossfader_below(&mut self, area: Area, v: &MixerView<'_>) -> Area {
+        // Four slim strips on a short screen have no room to spare: there it only shows
+        // while it's off centre, so it never silences a deck unseen.
+        let cramped = v.four && area.height < self.px(240.0);
+        if cramped && v.state.master.crossfader == 0.5 {
+            return area;
+        }
+        let height = self.px(20.0);
+        let (rest, row) = area.split_top(area.height - height - self.px(6.0), self.px(6.0));
+        let (left, right) = match v.four {
+            true => ("C A", "B D"),
+            false => ("A", "B"),
+        };
+        let label_w = self.px(24.0);
+        let (from, middle) = row.split_left(label_w, 0.0);
+        let (to, slot) = middle.split_right(label_w, 0.0);
+        self.bold(from, left, 9.0, th().soft_text, Align::Center);
+        self.bold(to, right, 9.0, th().soft_text, Align::Center);
+        let width = slot.width.min(self.px(200.0));
+        self.horizontal_fader(
+            Area::new(slot.centre_x() - width / 2.0, slot.y, width, slot.height),
+            v.state.master.crossfader,
+            th().text,
+            Slider::Crossfader,
+        );
+        rest
     }
 
     fn channel_strip(&mut self, deck: DeckId, area: Area, v: &MixerView<'_>) {
@@ -108,7 +137,7 @@ impl Painter {
     /// it (as on a four-channel club mixer, with the outer decks outside).
     fn mixer_four(&mut self, v: MixerView<'_>) {
         self.panel(v.area);
-        let inner = v.area.inset(self.px(8.0));
+        let inner = self.crossfader_below(v.area.inset(self.px(8.0)), &v);
         let gap = self.px(5.0);
         let master_w = self.px(64.0);
         let strip_w = (inner.width - master_w - 4.0 * gap) / 4.0;
@@ -206,7 +235,8 @@ impl Painter {
         let m = &v.state.master;
         let (label, rest) = area.split_top(self.px(14.0), self.px(4.0));
         self.bold(label, "MAIN", 9.0, th().soft_text, Align::Center);
-        let knob_h = self.px(46.0);
+        // A little smaller where three of them and the rest wouldn't fit.
+        let knob_h = ((rest.height - self.px(94.0)) / 3.0).clamp(self.px(38.0), self.px(46.0));
         let (main, rest) = rest.split_top(knob_h, self.px(4.0));
         self.knob(main, "LEVEL", m.main_level, false, th().text, Slider::Main);
         let meter_h = (rest.height - 3.0 * knob_h - self.px(56.0)).max(self.px(20.0));

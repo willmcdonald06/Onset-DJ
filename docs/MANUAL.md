@@ -70,6 +70,28 @@ returns to the cue point. Pressing Space during that preview keeps playing.
 
 `--play` starts the files given on the command line as soon as they load.
 
+## Pioneer DDJ-FLX4
+
+Plug it in and it works. **Beta:** the mapping follows its documented MIDI messages; please
+report anything that feels wrong.
+
+- **Decks:** PLAY (SHIFT: reverse), CUE (SHIFT: back to the start), BEAT SYNC (SHIFT: tempo
+  range), tempo fader, jog wheels (top: scratch, side: bend, SHIFT + top: search).
+- **Loops:** IN, OUT, RELOOP/EXIT (SHIFT: 4-beat loop), CUE/LOOP CALL ◂ ▸ halve and double
+  (SHIFT: 4 beats back or forward).
+- **Pads:** HOT CUE (SHIFT + pad clears), PAD FX 1 and BEAT LOOP as rolls, BEAT JUMP,
+  SAMPLER, KEYBOARD and PAD FX 2 as stems, KEY SHIFT as beatgrid fixes. The pads on screen
+  follow the mode.
+- **Mixer:** trim, EQ, CFX knobs as filters, faders, crossfader, headphone cue and mix,
+  SHIFT + headphone cue for quantize.
+- **Beat FX:** ON, SELECT (SHIFT: previous), BEAT ◂ ▸, LEVEL/DEPTH, the channel switch
+  (1, 2, or both for the main mix), SHIFT + ON taps the tempo.
+- The master and headphone level knobs work on the controller itself. Smart CFX and Smart
+  Fader do nothing here.
+
+Its sound card has the main mix on outputs 1–2 and headphones on 3–4, as Onset expects: pick
+it in Settings → Audio.
+
 ## Roland DJ-505
 
 The app finds the DJ-505 by its MIDI port name and connects whenever it is plugged in
@@ -155,6 +177,14 @@ keys, shown by an outline in the selected deck's colour; clicking anywhere else,
 
 On the DJ-505, turning the browse knob moves the selection (and gives the browser the
 arrow keys), pressing it toggles that, and LOAD loads onto that deck.
+
+## Crossfader
+
+Along the bottom of the mixer: left is decks A and C, right is B and D. In the middle
+every deck is at full level; moving it either way fades the other side out. It comes after
+the channel faders and the beat FX, and doesn't touch the headphone cue. Double-click to
+centre it. (Four decks on a very short window hide it while it's centred.) It is bypassed
+with per-deck outputs.
 
 ## Importing from Serato
 
@@ -306,7 +336,9 @@ hot cue), loop, loop halve, loop double, loop in, loop out, reloop, slip, revers
 headphone cue, load, tempo, fader, trim, eq low, eq mid, eq high, filter, jog, jog
 touch. The others: quantize,
 fx on, fx next, fx tap, fx level, main level, phones level, cue mix, sampler 1–8,
-sampler level, browse, browse press.
+sampler level, browse, browse press, back, crossfader, fx previous, fx shorter, fx longer,
+fx switch a, fx switch b. Decks also have: tempo range, start, jump back, jump forward, jog
+search, clear hot cue 1–8, and pad 1–8 as MODE (which switches the pads to that mode).
 
 `cargo run -p dj-control --example fake_controller` makes a virtual controller (Linux)
 for trying it without hardware.

@@ -15,6 +15,7 @@ pub mod dj505;
 pub mod learn;
 pub mod monitor;
 mod ports;
+pub mod preset;
 mod thread;
 
 pub use learn::{DeckTarget, GlobalTarget, MidiInput, PadMode, Surface, Target};

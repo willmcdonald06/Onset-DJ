@@ -385,6 +385,41 @@ impl Painter {
         );
     }
 
+    /// A horizontal fader with a centre detent: `value` 0..1, left to right, lit from the
+    /// detent to the cap.
+    pub fn horizontal_fader(&mut self, area: Area, value: f32, color: Color, slider: Slider) {
+        let cap_w = self.px(16.0);
+        let slot_h = self.px(4.0);
+        let travel = (area.width - cap_w).max(1.0);
+        let left = area.x + cap_w / 2.0;
+        let middle = area.y + area.height / 2.0;
+        let detent = left + travel / 2.0;
+        let mark = Area::new(detent - self.px(0.5), area.y, self.px(1.0), area.height);
+        self.fill(mark, th().soft_text);
+        let slot = Area::new(left, middle - slot_h / 2.0, travel, slot_h);
+        self.rounded(slot, slot_h / 2.0, th().well);
+        let at = left + travel * value.clamp(0.0, 1.0);
+        let lit = Area::new(at.min(detent), slot.y, (at - detent).abs(), slot_h);
+        self.rounded(lit, slot_h / 2.0, color);
+        let cap = Area::new(at - cap_w / 2.0, area.y, cap_w, area.height);
+        self.push(
+            Rect::new(cap.x, cap.y, cap.width, cap.height, th().fader_top)
+                .gradient(th().fader_bottom)
+                .rounded(self.px(3.0)),
+        );
+        let line = Area::new(
+            at - self.px(1.0),
+            cap.y + self.px(3.0),
+            self.px(2.0),
+            cap.height - self.px(6.0),
+        );
+        self.fill(line, th().text);
+        self.hit(
+            area,
+            Control::Slider(slider, Drag::Horizontal { left, travel }),
+        );
+    }
+
     /// A vertical fader: `value` 0..1, bottom to top (or top to bottom when `inverted`,
     /// like a tempo fader, where up is slower). `centre` draws a centre detent line.
     pub fn fader(

@@ -16,6 +16,7 @@ use dj_engine::EngineHandle;
 use dj_engine::DeckId;
 
 use crate::learn::{DeckTarget, Learned, MidiInput, PadMode, Surface, Target, port_key};
+use crate::preset::Preset;
 use crate::{
     Mapping, MidiMessage, MidiPorts, RawMessage, UiEvent, is_timing, mapping_for_port, port_names,
 };
@@ -106,22 +107,25 @@ struct Active {
     ports: MidiPorts,
     /// The built-in mapping for this controller, if there is one.
     mapping: Option<Box<dyn Mapping>>,
+    /// Or the file describing it.
+    preset: Option<Preset>,
     /// Learned controls, checked before the built-in mapping.
     learned: Learned,
 }
 
 impl Active {
     fn name(&self) -> String {
-        match &self.mapping {
-            Some(mapping) => mapping.name().to_string(),
-            None => port_key(self.ports.name()).to_string(),
+        match (&self.mapping, &self.preset) {
+            (Some(mapping), _) => mapping.name().to_string(),
+            (None, Some(preset)) => preset.name().to_string(),
+            (None, None) => port_key(self.ports.name()).to_string(),
         }
     }
 
     fn connected_event(&self) -> UiEvent {
         UiEvent::Connected {
             name: self.name(),
-            built_in: self.mapping.is_some(),
+            built_in: self.mapping.is_some() || self.preset.is_some(),
             learned: self.learned.bindings.len(),
         }
     }
@@ -216,6 +220,10 @@ fn run(
                         {
                             continue;
                         }
+                        if let Some(preset) = active.preset.as_mut() {
+                            let now = Instant::now();
+                            preset.on_message(&parsed, now, &mut surface, &mut emit, &mut to_ui);
+                        }
                         if let Some(mapping) = active.mapping.as_mut() {
                             mapping.on_message(raw, &mut emit, &mut to_ui);
                         }
@@ -235,8 +243,12 @@ fn run(
                 let Active {
                     ports,
                     mapping,
+                    preset,
                     learned,
                 } = active;
+                if let Some(preset) = preset {
+                    preset.update_feedback(&state, &surface, &mut |bytes| ports.send(bytes));
+                }
                 if let Some(mapping) = mapping.as_mut() {
                     mapping.update_feedback(&state, now, &mut |bytes| ports.send(bytes));
                 }
@@ -245,14 +257,21 @@ fn run(
         }
     }
 
-    if let Some(Active {
-        mut ports,
-        mapping: Some(mut mapping),
-        ..
-    }) = active
-    {
-        mapping.on_disconnect(&mut |bytes| ports.send(bytes));
-        tracing::info!("disconnected from {}", mapping.name());
+    if let Some(mut active) = active {
+        let name = active.name();
+        let Active {
+            ports,
+            mapping,
+            preset,
+            ..
+        } = &mut active;
+        if let Some(mapping) = mapping {
+            mapping.on_disconnect(&mut |bytes| ports.send(bytes));
+        }
+        if let Some(preset) = preset {
+            preset.on_disconnect(&mut |bytes| ports.send(bytes));
+        }
+        tracing::info!("disconnected from {name}");
     }
 }
 
@@ -338,7 +357,8 @@ fn connect(
     let known = candidates.iter().find_map(|name| {
         let mapping = mapping_for_port(name);
         let learned = learned_for(name);
-        match mapping.is_some() || !learned.bindings.is_empty() {
+        let preset = Preset::for_port(name).is_some();
+        match mapping.is_some() || preset || !learned.bindings.is_empty() {
             true => Some((name.clone(), mapping, learned)),
             false => None,
         }
@@ -368,9 +388,14 @@ fn connect(
             if let Some(mapping) = mapping.as_mut() {
                 mapping.on_connect(&mut |bytes| ports.send(bytes));
             }
+            let preset = Preset::for_port(&name);
+            if let Some(preset) = &preset {
+                preset.on_connect(&mut |bytes| ports.send(bytes));
+            }
             let active = Active {
                 ports,
                 mapping,
+                preset,
                 learned,
             };
             tracing::info!(

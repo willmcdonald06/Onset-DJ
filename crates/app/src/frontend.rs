@@ -882,7 +882,7 @@ impl Frontend {
                 let from_unit = slider.unit(&self.engine.snapshot());
                 match double {
                     true => self.send(slider.command(slider.default_unit())),
-                    false => self.drag_slider(slider, drag, from_unit, y, y),
+                    false => self.drag_slider(slider, drag, from_unit, y, (x, y)),
                 }
                 self.grab = Some(Grab::Slider {
                     slider,
@@ -1056,7 +1056,7 @@ impl Frontend {
                 drag,
                 from_y,
                 from_unit,
-            }) => self.drag_slider(slider, drag, from_unit, from_y, y),
+            }) => self.drag_slider(slider, drag, from_unit, from_y, (x, y)),
             Some(Grab::Overview { deck, area, length }) => self.scrub(deck, area, length, x),
             Some(Grab::Waveform {
                 deck,
@@ -1214,9 +1214,16 @@ impl Frontend {
         self.send(Command::deck(deck, DeckAction::JumpTo { frame }));
     }
 
-    /// Move a slider for the pointer at height `y`: faders follow it, knobs turn by
+    /// Move a slider for the pointer: faders follow it, knobs turn by
     /// how far it has moved since `from_y`, when the knob was at `from_unit`.
-    fn drag_slider(&mut self, slider: Slider, drag: Drag, from_unit: f32, from_y: f32, y: f32) {
+    fn drag_slider(
+        &mut self,
+        slider: Slider,
+        drag: Drag,
+        from_unit: f32,
+        from_y: f32,
+        (x, y): (f32, f32),
+    ) {
         let mut unit = match drag {
             Drag::Vertical {
                 inverted,
@@ -1229,6 +1236,7 @@ impl Frontend {
                     false => 1.0 - down,
                 }
             }
+            Drag::Horizontal { left, travel } => (x - left) / travel.max(1.0),
             Drag::Knob => from_unit + (from_y - y) / (KNOB_TRAVEL * self.scale),
         };
         unit = unit.clamp(0.0, 1.0);
@@ -3781,6 +3789,7 @@ fn learn_target(control: Control) -> Option<Target> {
             Slider::Main => global(G::MainLevel),
             Slider::Phones => global(G::PhonesLevel),
             Slider::CueMix => global(G::CueMix),
+            Slider::Crossfader => global(G::Crossfader),
             Slider::FxLevel => global(G::FxLevel),
             Slider::SamplerLevel => global(G::SamplerLevel),
         },
@@ -3875,6 +3884,7 @@ enum Slider {
     Main,
     Phones,
     CueMix,
+    Crossfader,
     /// The beat FX level.
     FxLevel,
     SamplerLevel,
@@ -3885,7 +3895,11 @@ impl Slider {
     fn centred(self) -> bool {
         matches!(
             self,
-            Slider::Tempo(_) | Slider::Trim(_) | Slider::Eq(..) | Slider::Filter(_)
+            Slider::Tempo(_)
+                | Slider::Trim(_)
+                | Slider::Eq(..)
+                | Slider::Filter(_)
+                | Slider::Crossfader
         )
     }
 
@@ -3900,6 +3914,7 @@ impl Slider {
             Slider::Main => state.master.main_level,
             Slider::Phones => state.master.phones_level,
             Slider::CueMix => state.master.cue_mix,
+            Slider::Crossfader => state.master.crossfader,
             Slider::FxLevel => state.fx.level,
             Slider::SamplerLevel => state.sampler.level,
         }
@@ -3920,6 +3935,7 @@ impl Slider {
             Slider::Main => Command::Master(MasterControl::MainLevel(unit)),
             Slider::Phones => Command::Master(MasterControl::PhonesLevel(unit)),
             Slider::CueMix => Command::Master(MasterControl::CueMix(unit)),
+            Slider::Crossfader => Command::Master(MasterControl::Crossfader(unit)),
             Slider::FxLevel => Command::Fx(FxControl::SetLevel(unit)),
             Slider::SamplerLevel => Command::Sampler(SamplerControl::SetLevel(unit)),
         }
@@ -3948,6 +3964,8 @@ enum Drag {
         top: f32,
         travel: f32,
     },
+    /// Absolute, left to right.
+    Horizontal { left: f32, travel: f32 },
     /// Relative: dragging up turns it up, [`KNOB_TRAVEL`] pixels end to end.
     Knob,
 }

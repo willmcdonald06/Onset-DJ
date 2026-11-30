@@ -12,7 +12,8 @@ Free, open-source DJ software for Linux and macOS, with two or four decks.
 - **Beat FX:** echo, reverb, filter, flanger and roll, timed to the beat.
 - **Library:** search, crates, playlists, ratings, history, and *Matching*, which lists
   the tracks that fit what's playing by tempo and key. USB drives appear when plugged in.
-- **Any MIDI controller** through MIDI learn, with a built-in Roland DJ-505 mapping.
+- **Any MIDI controller** through MIDI learn, with built-in mappings for the
+  Pioneer DDJ-FLX4 and Roland DJ-505.
 - **Recording** to 24-bit WAV, with a tracklist and CUE sheet.
 - **Themes:** a dozen built in, or write your own.
 - **Coming from Serato?** Import your cues, loops and crates.
