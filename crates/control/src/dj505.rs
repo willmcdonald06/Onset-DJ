@@ -25,6 +25,7 @@ use dj_engine::{
     STEM_COUNT, Stem, Transport,
 };
 
+use crate::learn::MidiInput;
 use crate::{Mapping, MidiMessage, RawMessage, UiEvent};
 
 /// Requests Serato mode and the current position of every control.
@@ -396,6 +397,17 @@ fn led(channel: u8, note: u8, on: bool) -> [u8; 3] {
 impl Mapping for Dj505 {
     fn name(&self) -> &str {
         "Roland DJ-505"
+    }
+
+    fn low_bits_of(&self, input: MidiInput) -> Option<MidiInput> {
+        let MidiInput::Cc { channel, control } = input else {
+            return None;
+        };
+        let (high, ..) = FOURTEEN_BIT.iter().find(|(_, low, _)| *low == control)?;
+        Some(MidiInput::Cc {
+            channel,
+            control: *high,
+        })
     }
 
     fn on_connect(&mut self, send: &mut dyn FnMut(&[u8])) {

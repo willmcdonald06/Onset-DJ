@@ -43,6 +43,9 @@ impl Painter {
 
     /// The crossfader along the bottom of `area`; returns what's left above it.
     fn crossfader_below(&mut self, area: Area, v: &MixerView<'_>) -> Area {
+        if !v.state.master.crossfader_on {
+            return area;
+        }
         // Four slim strips on a short screen have no room to spare: there it only shows
         // while it's off centre, so it never silences a deck unseen.
         let cramped = v.four && area.height < self.px(240.0);

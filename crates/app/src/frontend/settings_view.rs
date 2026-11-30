@@ -95,6 +95,7 @@ pub enum SettingRow {
     KeyLock,
     Quantize,
     LoopStartsPlay,
+    Crossfader,
     Layout,
     KeyNotation,
     Waveform,
@@ -109,11 +110,12 @@ pub enum SettingRow {
     MusicFolders,
     ImportSerato,
     Midi,
+    SwapPads,
     About,
 }
 
 impl SettingRow {
-    pub const ALL: [SettingRow; 22] = [
+    pub const ALL: [SettingRow; 24] = [
         SettingRow::Device,
         SettingRow::Buffer,
         SettingRow::Output,
@@ -121,6 +123,7 @@ impl SettingRow {
         SettingRow::KeyLock,
         SettingRow::Quantize,
         SettingRow::LoopStartsPlay,
+        SettingRow::Crossfader,
         SettingRow::Layout,
         SettingRow::Theme,
         SettingRow::Waveform,
@@ -135,6 +138,7 @@ impl SettingRow {
         SettingRow::StemQuality,
         SettingRow::StemDevice,
         SettingRow::Midi,
+        SettingRow::SwapPads,
         SettingRow::About,
     ];
 
@@ -160,7 +164,9 @@ impl SettingRow {
             SettingRow::StemDevice => "Stems on the graphics card",
             SettingRow::MusicFolders => "Music folders",
             SettingRow::ImportSerato => "Import from Serato",
+            SettingRow::Crossfader => "Crossfader",
             SettingRow::Midi => "MIDI controller",
+            SettingRow::SwapPads => "Swap sampler and stem pads",
             SettingRow::About => crate::brand::NAME,
         }
     }
@@ -172,7 +178,8 @@ impl SettingRow {
             SettingRow::TempoRange
             | SettingRow::KeyLock
             | SettingRow::Quantize
-            | SettingRow::LoopStartsPlay => SettingsTab::Decks,
+            | SettingRow::LoopStartsPlay
+            | SettingRow::Crossfader => SettingsTab::Decks,
             SettingRow::Layout
             | SettingRow::KeyNotation
             | SettingRow::Waveform
@@ -186,7 +193,7 @@ impl SettingRow {
             | SettingRow::StemModel
             | SettingRow::StemQuality
             | SettingRow::StemDevice => SettingsTab::Analysis,
-            SettingRow::Midi => SettingsTab::Controller,
+            SettingRow::Midi | SettingRow::SwapPads => SettingsTab::Controller,
             SettingRow::About => SettingsTab::About,
         }
     }
@@ -198,6 +205,8 @@ impl SettingRow {
             SettingRow::KeyLock
                 | SettingRow::Quantize
                 | SettingRow::LoopStartsPlay
+                | SettingRow::Crossfader
+                | SettingRow::SwapPads
                 | SettingRow::AnalyseGrid
                 | SettingRow::AnalyseKey
                 | SettingRow::AnalyseStems

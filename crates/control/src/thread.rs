@@ -17,6 +17,7 @@ use dj_engine::DeckId;
 
 use crate::learn::{DeckTarget, Learned, MidiInput, PadMode, Surface, Target, port_key};
 use crate::preset::Preset;
+use crate::route::{BuiltIn, Route, route};
 use crate::{
     Mapping, MidiMessage, MidiPorts, RawMessage, UiEvent, is_timing, mapping_for_port, port_names,
 };
@@ -46,6 +47,9 @@ pub enum ControlRequest {
     CancelLearn,
     /// Forget every learned control for the connected controller.
     ClearLearned,
+    /// Whether the controller's sampler buttons and pads do stems, and the other way
+    /// round.
+    SwapSamplerStems(bool),
     /// A deck's pads changed on screen: their mode, and whether the UI wants pad
     /// presses itself (see [`Surface::pads_to_ui`]).
     Pads {
@@ -122,6 +126,18 @@ impl Active {
         }
     }
 
+    /// What the built-in mapping says about `input`.
+    fn built_in(&self, input: MidiInput) -> BuiltIn {
+        let preset = self.preset.as_ref();
+        let mapping = self.mapping.as_ref();
+        BuiltIn {
+            target: preset.and_then(|p| p.target(input)),
+            low_bits_of: preset
+                .and_then(|p| p.low_bits_of(input))
+                .or_else(|| mapping.and_then(|m| m.low_bits_of(input))),
+        }
+    }
+
     fn connected_event(&self) -> UiEvent {
         UiEvent::Connected {
             name: self.name(),
@@ -170,6 +186,7 @@ fn run(
         for request in requests.try_iter() {
             match request {
                 ControlRequest::Learn(target) => learning = Some(target),
+                ControlRequest::SwapSamplerStems(on) => surface.swap_sampler_stems = on,
                 ControlRequest::CancelLearn => learning = None,
                 ControlRequest::Pads { deck, mode, to_ui } => {
                     surface.pad_mode[deck.index()] = mode;
@@ -194,7 +211,7 @@ fn run(
                     // Handle everything that is waiting, not just one message.
                     for message in std::iter::once(first).chain(inbox.try_iter()) {
                         if let Some(target) = learning {
-                            if learn(active, target, &message.bytes, &ui) {
+                            if learn(active, target, &surface, &message.bytes, &ui) {
                                 learning = None;
                             }
                             // While learning, the controller does nothing else.
@@ -214,11 +231,24 @@ fn run(
                             let _ = ui.send(event);
                         };
                         let parsed = MidiMessage::parse(raw.bytes);
-                        if active
-                            .learned
-                            .on_message(&parsed, &mut surface, &mut emit, &mut to_ui)
-                        {
-                            continue;
+                        let route = match MidiInput::from_message(&parsed) {
+                            Some((input, ..)) => {
+                                route(&active.learned, input, active.built_in(input))
+                            }
+                            None => Route::BuiltIn,
+                        };
+                        match route {
+                            Route::Learned => {
+                                active.learned.on_message(
+                                    &parsed,
+                                    &mut surface,
+                                    &mut emit,
+                                    &mut to_ui,
+                                );
+                                continue;
+                            }
+                            Route::Drop => continue,
+                            Route::BuiltIn => {}
                         }
                         if let Some(preset) = active.preset.as_mut() {
                             let now = Instant::now();
@@ -277,7 +307,13 @@ fn run(
 
 /// Try to bind the control that sent `bytes` to `target`. Returns whether learning is
 /// done. Releases, clocks and other messages are ignored: they don't pick a control.
-fn learn(active: &mut Active, target: Target, bytes: &[u8], ui: &mpsc::Sender<UiEvent>) -> bool {
+fn learn(
+    active: &mut Active,
+    target: Target,
+    surface: &Surface,
+    bytes: &[u8],
+    ui: &mpsc::Sender<UiEvent>,
+) -> bool {
     if is_timing(bytes) {
         return false;
     }
@@ -288,6 +324,8 @@ fn learn(active: &mut Active, target: Target, bytes: &[u8], ui: &mpsc::Sender<Ui
     let Some((input, _, _)) = MidiInput::from_message(&message) else {
         return false;
     };
+    // The half of a precise control that reads its whole range.
+    let input = active.built_in(input).low_bits_of.unwrap_or(input);
     // A touch-sensitive platter sends its touch note before it turns: that note is
     // the jog's touch sensor. Keep waiting for the turn.
     if let (Target::Deck(deck, DeckTarget::Jog), MidiInput::Note { .. }) = (target, input) {
@@ -301,7 +339,7 @@ fn learn(active: &mut Active, target: Target, bytes: &[u8], ui: &mpsc::Sender<Ui
         let _ = ui.send(UiEvent::LearnRefused { input, target });
         return false;
     }
-    if active.learned.bind(input, target) {
+    if active.learned.bind(input, surface.learnable(target)) {
         save_learned(active, input, target, ui);
     }
     // A platter sends one CC turned by its side and another turned by its top: keep

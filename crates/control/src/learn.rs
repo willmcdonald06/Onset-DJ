@@ -173,6 +173,29 @@ pub struct Surface {
     pub jog_touched: [bool; DECKS],
     /// The controller's FX target switches.
     pub fx_switches: [bool; DECKS],
+    /// The controller's sampler buttons and pads do stems, and its stem ones the sampler.
+    pub swap_sampler_stems: bool,
+}
+
+impl Surface {
+    /// The mode a controller's button or pad for `mode` is for.
+    fn mode(&self, mode: PadMode) -> PadMode {
+        match (self.swap_sampler_stems, mode) {
+            (true, PadMode::Sampler) => PadMode::Stems,
+            (true, PadMode::Stems) => PadMode::Sampler,
+            _ => mode,
+        }
+    }
+
+    /// What to learn for a control to end up doing `target`.
+    pub(crate) fn learnable(&self, target: Target) -> Target {
+        match target {
+            Target::Deck(deck, DeckTarget::PadMode(mode)) => {
+                Target::Deck(deck, DeckTarget::PadMode(self.mode(mode)))
+            }
+            other => other,
+        }
+    }
 }
 
 /// A function on one deck.
@@ -493,6 +516,7 @@ impl Target {
                 },
                 DeckTarget::Pad(n) => press_pad(d, n as usize, pressed, surface, emit, ui),
                 DeckTarget::PadMode(mode) if pressed => {
+                    let mode = surface.mode(mode);
                     surface.pad_mode[d.index()] = mode;
                     ui(UiEvent::PadMode(d, mode));
                 }
@@ -527,6 +551,7 @@ impl Target {
                 DeckTarget::EqHigh => emit(channel(d, ChannelControl::EqHigh(value))),
                 DeckTarget::Filter => emit(channel(d, ChannelControl::Filter(centred))),
                 DeckTarget::ModePad(mode, n) => {
+                    let mode = surface.mode(mode);
                     if pressed && surface.pad_mode[d.index()] != mode {
                         surface.pad_mode[d.index()] = mode;
                         ui(UiEvent::PadMode(d, mode));
@@ -626,7 +651,9 @@ impl Target {
                         deck,
                         state,
                     )),
-                    DeckTarget::ModePad(mode, n) => Some(pad_lit(mode, n as usize, deck, state)),
+                    DeckTarget::ModePad(mode, n) => {
+                        Some(pad_lit(surface.mode(mode), n as usize, deck, state))
+                    }
                     // On the cue point, or being held.
                     DeckTarget::Cue => Some(
                         d.track.is_some()
@@ -635,7 +662,9 @@ impl Target {
                     ),
                     DeckTarget::LoopIn => Some(d.loop_in.is_some() || d.loop_active),
                     DeckTarget::LoopOut => Some(d.loop_active),
-                    DeckTarget::PadMode(mode) => Some(surface.pad_mode[deck.index()] == mode),
+                    DeckTarget::PadMode(mode) => {
+                        Some(surface.pad_mode[deck.index()] == surface.mode(mode))
+                    }
                     DeckTarget::Play => Some(d.transport == Transport::Playing),
                     DeckTarget::Sync => Some(d.sync_lock),
                     DeckTarget::KeyLock => Some(d.key_lock),
@@ -847,6 +876,12 @@ impl Learned {
         true
     }
 
+    /// What `input` was learned to do.
+    pub fn target(&self, input: MidiInput) -> Option<Target> {
+        let binding = self.bindings.iter().find(|b| b.input == input)?;
+        Some(binding.target)
+    }
+
     pub fn clear(&mut self) {
         self.bindings.clear();
         self.lit.clear();
@@ -1025,6 +1060,33 @@ mod tests {
     struct Fired {
         commands: Vec<Command>,
         events: Vec<UiEvent>,
+    }
+
+    #[test]
+    fn swapped_pad_modes_are_learned_as_what_they_end_up_doing() {
+        let mut learned = Learned::default();
+        let mut surface = Surface {
+            swap_sampler_stems: true,
+            ..Surface::default()
+        };
+        let sampler = Target::Deck(DeckId::A, DeckTarget::PadMode(PadMode::Sampler));
+        let input = MidiInput::Note {
+            channel: 0,
+            note: 0x11,
+        };
+        learned.bind(input, surface.learnable(sampler));
+        let pressed = press(&mut learned, &mut surface, 0x11, true);
+        assert_eq!(
+            pressed.events,
+            [UiEvent::PadMode(DeckId::A, PadMode::Sampler)]
+        );
+        // One learned before the swap follows it.
+        learned.bind(input, sampler);
+        let pressed = press(&mut learned, &mut surface, 0x11, true);
+        assert_eq!(
+            pressed.events,
+            [UiEvent::PadMode(DeckId::A, PadMode::Stems)]
+        );
     }
 
     #[test]

@@ -185,7 +185,8 @@ Along the bottom of the mixer: left is decks A and C, right is B and D. In the m
 every deck is at full level; moving it either way fades the other side out. It comes after
 the channel faders and the beat FX, and doesn't touch the headphone cue. Double-click to
 centre it. (Four decks on a very short window hide it while it's centred.) It is bypassed
-with per-deck outputs.
+with per-deck outputs. Settings → Decks → **Crossfader** turns it off: it's hidden, and a
+controller's is ignored.
 
 ## Importing from Serato
 
@@ -361,7 +362,8 @@ taken out to check by ear.
 Any MIDI controller works through MIDI learn. Open the settings (**U**) and click the
 **MIDI controller** row: a bar comes up along the bottom. Click a button, knob or fader
 on screen, then press or move the one on the controller you want for it; repeat, then
-**DONE** (or **Esc**). **CLEAR ALL** forgets the controller's learned controls.
+**DONE** (or **Esc**). **CLEAR ALL** forgets the controller's learned controls. Learned
+controls win over a built-in mapping.
 
 - Buttons can be learned from notes or CCs; knobs and faders need a CC or pitch bend
   (14-bit), and a button offered for a fader is refused with a message. The track list
@@ -482,11 +484,13 @@ change applies at once and is saved to `~/.config/dj/settings.toml` (macOS:
   If the saved device is missing at start, or is unplugged while playing, the app moves
   to the system's default output and says so.
 - **Decks:** tempo range and key lock, for both decks now and at every start (**R**
-  and **K** still change one deck), and quantize (on by default).
+  and **K** still change one deck), quantize (on by default), and whether there is a
+  [crossfader](#crossfader).
 - **Display:** key notation (Open Key, Camelot, musical), waveform colours and the
   [theme](#themes).
 - **Library:** music folders, and what is analysed and when.
-- **Controller:** the MIDI controller and [MIDI learn](#midi-learn).
+- **Controller:** the MIDI controller and [MIDI learn](#midi-learn), and whether its SAMPLER
+  button and pads do stems (its stem pads then do the sampler).
 - **About:** the version, copyright and licence.
 
 Command-line options (`--device`, `--buffer`, `--rate`, `--key-notation`,

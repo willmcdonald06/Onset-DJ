@@ -16,6 +16,7 @@ pub mod learn;
 pub mod monitor;
 mod ports;
 pub mod preset;
+mod route;
 mod thread;
 
 pub use learn::{DeckTarget, GlobalTarget, MidiInput, PadMode, Surface, Target};
@@ -93,6 +94,12 @@ pub trait Mapping: Send {
         emit: &mut dyn FnMut(Command),
         ui: &mut dyn FnMut(UiEvent),
     );
+
+    /// If `input` only has the low bits of a precise (14-bit) control: that control.
+    fn low_bits_of(&self, input: learn::MidiInput) -> Option<learn::MidiInput> {
+        let _ = input;
+        None
+    }
 
     /// Produce output messages (LEDs, keep-alives) reflecting the current engine state.
     /// Called every few milliseconds; implementations should only send changes.

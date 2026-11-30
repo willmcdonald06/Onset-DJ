@@ -27,7 +27,9 @@ mod tracklist;
 use anyhow::Context as _;
 use dj_audio_io::{AudioOutput, OpenDevice};
 use dj_control::Controller;
-use dj_engine::{Command, DeckAction, DeckId, Engine, EngineHandle, EngineParts, EngineSnapshot};
+use dj_engine::{
+    Command, DeckAction, DeckId, Engine, EngineHandle, EngineParts, EngineSnapshot, MasterControl,
+};
 use dj_loader::{LoadEvent, Loader};
 
 use crate::cli::{Cli, Mode};
@@ -368,6 +370,15 @@ fn start(cli: &Cli, settings: &Settings) -> anyhow::Result<Running> {
     handle
         .send(Command::SetLoopStartsPlay(settings.loop_starts_play))
         .context("setting how loops start")?;
+    handle
+        .send(Command::Master(MasterControl::CrossfaderOn(
+            settings.crossfader,
+        )))
+        .context("setting the crossfader")?;
+    if let Some(controller) = &controller {
+        let swap = dj_control::ControlRequest::SwapSamplerStems(settings.swap_sampler_stems);
+        let _ = controller.requests().send(swap);
+    }
     for deck in DeckId::ALL {
         let range = DeckAction::SetTempoRange(settings.tempo_range);
         handle

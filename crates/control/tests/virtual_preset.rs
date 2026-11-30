@@ -44,12 +44,21 @@ fn a_fake_flx4_drives_the_engine_and_gets_lights() {
         control,
         ..
     } = Engine::new(EngineConfig::new(48_000, 4));
+    // Deck B's fader was learned before there was a preset.
+    let mappings = std::env::temp_dir().join(format!("dj-virtual-preset-{}", std::process::id()));
+    std::fs::create_dir_all(&mappings).unwrap();
+    std::fs::write(
+        mappings.join("ddj-flx4-virtual-test-midi-1.toml"),
+        "port = \"DDJ-FLX4 virtual test:MIDI 1\"\n\
+         bindings = [{ midi = \"cc 2 0x13\", action = \"deck B fader\" }]\n",
+    )
+    .unwrap();
     let (to_ui, events) = mpsc::channel();
     let controller = Controller::spawn(
         control,
         ControlSettings {
             port: Some("ddj-flx4 virtual".into()),
-            mappings: None,
+            mappings: Some(mappings.clone()),
         },
         to_ui,
     )
@@ -67,7 +76,7 @@ fn a_fake_flx4_drives_the_engine_and_gets_lights() {
     };
     let connected = event(&|e| matches!(e, UiEvent::Connected { .. }));
     assert!(
-        matches!(&connected, UiEvent::Connected { name, built_in: true, .. }
+        matches!(&connected, UiEvent::Connected { name, built_in: true, learned: 1 }
             if name == "Pioneer DDJ-FLX4"),
         "{connected:?}"
     );
@@ -90,6 +99,8 @@ fn a_fake_flx4_drives_the_engine_and_gets_lights() {
     controls.send(&[0xB0, 0x33, 0x00]).unwrap();
     controls.send(&[0xB6, 0x1F, 0x7F]).unwrap();
     controls.send(&[0xB6, 0x3F, 0x7F]).unwrap();
+    controls.send(&[0xB1, 0x13, 0x40]).unwrap();
+    controls.send(&[0xB1, 0x33, 0x00]).unwrap();
     controls.send(&[0x91, 0x54, 0x7F]).unwrap();
     controls.send(&[0x98, 0x00, 0x7F]).unwrap();
     controls.send(&[0x99, 0x20, 0x7F]).unwrap();
@@ -99,7 +110,10 @@ fn a_fake_flx4_drives_the_engine_and_gets_lights() {
         std::thread::sleep(Duration::from_millis(20));
         engine.process(&mut buf, 128);
         let state = handle.snapshot();
-        if state.channels[0].fader == 0.0 && state.master.crossfader == 1.0 && state.channels[1].pfl
+        if state.channels[0].fader == 0.0
+            && (state.channels[1].fader - 0.5).abs() < 0.01
+            && state.master.crossfader == 1.0
+            && state.channels[1].pfl
         {
             break;
         }
@@ -114,4 +128,5 @@ fn a_fake_flx4_drives_the_engine_and_gets_lights() {
     drop(controller);
     light(&[0x91, 0x54, 0x00]);
     drop(lights);
+    let _ = std::fs::remove_dir_all(mappings);
 }

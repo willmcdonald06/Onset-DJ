@@ -135,6 +135,10 @@ pub struct Settings {
     pub quantize: bool,
     /// Starting a loop on a stopped deck starts it playing (Rekordbox does this).
     pub loop_starts_play: bool,
+    /// Whether the crossfader does anything.
+    pub crossfader: bool,
+    /// A controller's sampler pads do stems, and its stem pads the sampler.
+    pub swap_sampler_stems: bool,
     pub analysis: AnalysisSettings,
     /// Folders scanned into the library; empty for `~/Music`. Use
     /// [`Settings::music_folders`] to read them.
@@ -158,6 +162,8 @@ impl Default for Settings {
             key_lock: true,
             quantize: true,
             loop_starts_play: false,
+            crossfader: true,
+            swap_sampler_stems: false,
             analysis: AnalysisSettings::default(),
             music_folders: Vec::new(),
             sampler: SamplerBank::default(),
@@ -310,6 +316,12 @@ impl Settings {
              quantize = {quantize}\n\
              # Starting a loop on a stopped deck starts it playing (as Rekordbox does).\n\
              loop_starts_play = {loop_starts_play}\n\
+             # false: the crossfader does nothing, on screen or on a controller.\n\
+             crossfader = {crossfader}\n\
+             \n\
+             [controller]\n\
+             # A controller's SAMPLER pads do stems, and its stem pads the sampler.\n\
+             swap_sampler_stems = {swap_sampler_stems}\n\
              \n\
              [library]\n\
              # Folders to scan (empty: ~/Music). USB drives are always added.\n\
@@ -353,6 +365,8 @@ impl Settings {
             key_lock = self.key_lock,
             quantize = self.quantize,
             loop_starts_play = self.loop_starts_play,
+            crossfader = self.crossfader,
+            swap_sampler_stems = self.swap_sampler_stems,
             folders = self
                 .music_folders
                 .iter()
@@ -399,6 +413,7 @@ impl Settings {
 struct File {
     audio: AudioFile,
     decks: DecksFile,
+    controller: ControllerFile,
     display: DisplayFile,
     analysis: AnalysisFile,
     library: LibraryFile,
@@ -447,6 +462,13 @@ struct DecksFile {
     key_lock: Option<bool>,
     quantize: Option<bool>,
     loop_starts_play: Option<bool>,
+    crossfader: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ControllerFile {
+    swap_sampler_stems: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -495,6 +517,12 @@ impl File {
         }
         if let Some(on) = self.decks.loop_starts_play {
             s.loop_starts_play = on;
+        }
+        if let Some(on) = self.decks.crossfader {
+            s.crossfader = on;
+        }
+        if let Some(on) = self.controller.swap_sampler_stems {
+            s.swap_sampler_stems = on;
         }
         let a = &mut s.analysis;
         for (value, field) in [
@@ -735,6 +763,8 @@ mod tests {
             key_lock: false,
             quantize: false,
             loop_starts_play: true,
+            crossfader: false,
+            swap_sampler_stems: true,
             analysis: AnalysisSettings {
                 auto: true,
                 grid: false,

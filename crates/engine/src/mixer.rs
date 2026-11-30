@@ -62,6 +62,8 @@ pub enum MasterControl {
     /// 0 is all the way to the left decks (A and C), 1 to the right (B and D). In the
     /// middle every deck is at full level.
     Crossfader(f32),
+    /// Off: the crossfader is ignored, and every deck is at full level.
+    CrossfaderOn(bool),
 }
 
 /// Control positions and meter of one channel, for the UI and LEDs.
@@ -97,6 +99,7 @@ pub struct MasterSnapshot {
     pub cue_mix: f32,
     pub split_cue: bool,
     pub crossfader: f32,
+    pub crossfader_on: bool,
     pub phones_peak: f32,
 }
 
@@ -108,6 +111,7 @@ impl Default for MasterSnapshot {
             cue_mix: 0.0,
             split_cue: false,
             crossfader: 0.5,
+            crossfader_on: true,
             phones_peak: 0.0,
         }
     }
@@ -370,12 +374,23 @@ impl Mixer {
             }
             MasterControl::SplitCue(on) => self.master.split_cue = on,
             MasterControl::Crossfader(v) => {
-                let position = v.clamp(0.0, 1.0);
-                self.master.crossfader = position;
-                for (gain, left) in self.crossfade.iter_mut().zip([true, false]) {
-                    gain.set(crossfader_gain(position, left));
-                }
+                self.master.crossfader = v.clamp(0.0, 1.0);
+                self.set_crossfade();
             }
+            MasterControl::CrossfaderOn(on) => {
+                self.master.crossfader_on = on;
+                self.set_crossfade();
+            }
+        }
+    }
+
+    fn set_crossfade(&mut self) {
+        let position = match self.master.crossfader_on {
+            true => self.master.crossfader,
+            false => 0.5,
+        };
+        for (gain, left) in self.crossfade.iter_mut().zip([true, false]) {
+            gain.set(crossfader_gain(position, left));
         }
     }
 
@@ -581,6 +596,30 @@ mod tests {
             let (main, phones) = main_at(position);
             assert!((main - expected).abs() < 1e-3, "{position}: {main}");
             assert!((phones - 0.2).abs() < 1e-3, "{position}: {phones}");
+        }
+    }
+
+    #[test]
+    fn a_crossfader_that_is_off_does_nothing_until_it_is_on() {
+        let mut mixer = Mixer::new(SR);
+        let decks = [(0.1, 0.1), (0.2, 0.2), (0.3, 0.3), (0.05, 0.05)];
+        let mut main_after = |control: MasterControl| {
+            mixer.apply_master(control);
+            let mut out = mixer.process(decks);
+            for _ in 1..SR as usize {
+                out = mixer.process(decks);
+            }
+            out.main.0
+        };
+        for (control, expected) in [
+            (MasterControl::Crossfader(0.0), 0.4),
+            (MasterControl::CrossfaderOn(false), 0.65),
+            (MasterControl::Crossfader(1.0), 0.65),
+            // Back where it was moved to meanwhile.
+            (MasterControl::CrossfaderOn(true), 0.25),
+        ] {
+            let main = main_after(control);
+            assert!((main - expected).abs() < 1e-3, "{control:?}: {main}");
         }
     }
 

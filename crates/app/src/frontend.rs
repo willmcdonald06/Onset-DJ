@@ -1993,6 +1993,16 @@ impl Frontend {
                 self.change_settings(|s| s.loop_starts_play = on);
                 self.send(Command::SetLoopStartsPlay(on));
             }
+            SettingRow::Crossfader => {
+                let on = !s.crossfader;
+                self.change_settings(|s| s.crossfader = on);
+                self.send(Command::Master(MasterControl::CrossfaderOn(on)));
+            }
+            SettingRow::SwapPads => {
+                let on = !s.swap_sampler_stems;
+                self.change_settings(|s| s.swap_sampler_stems = on);
+                self.control_request(ControlRequest::SwapSamplerStems(on));
+            }
             SettingRow::Layout => {
                 let mode = step(&DisplayMode::ALL, &s.display_mode, by);
                 self.change_settings(|s| s.display_mode = mode);
@@ -2201,6 +2211,22 @@ impl Frontend {
                         match s.loop_starts_play {
                             true => "A loop started on a stopped deck plays it (Rekordbox style)",
                             false => "A loop started on a stopped deck waits for PLAY",
+                        }
+                        .to_string(),
+                    ),
+                    SettingRow::Crossfader => (
+                        on_off(s.crossfader),
+                        match s.crossfader {
+                            true => "Fades between the left and right decks",
+                            false => "Off: ignored on screen and on controllers",
+                        }
+                        .to_string(),
+                    ),
+                    SettingRow::SwapPads => (
+                        on_off(s.swap_sampler_stems),
+                        match s.swap_sampler_stems {
+                            true => "The controller's SAMPLER pads do stems, its stem pads samples",
+                            false => "The controller's pads do what they say",
                         }
                         .to_string(),
                     ),

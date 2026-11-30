@@ -9,6 +9,9 @@
 - Stems are separated by the app itself, faster than before and without Python. Press
   a stem pad and they work a few seconds later, from wherever the track is playing. On a graphics card where
   there is one that works and is faster. Fast, standard and best quality.
+- Faders, knobs and tempo sliders learned on a controller that also has a built-in mapping
+  (DDJ-FLX4, DJ-505) no longer jump to the bottom of their range.
+- Settings to turn the crossfader off, and to swap a controller's sampler and stem pads.
 - Files dragged from a file manager load on the deck they are dropped on, which lights up
   (Linux; elsewhere they go to the selected deck, as before).
 - Hot cues have names and colours: right-click a set pad.

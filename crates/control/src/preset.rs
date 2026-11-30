@@ -229,6 +229,12 @@ impl Preset {
             .map(|c| c.target)
     }
 
+    /// If `input` only has the low bits of a precise control: that control.
+    pub fn low_bits_of(&self, input: MidiInput) -> Option<MidiInput> {
+        let control = self.controls.iter().find(|c| c.lsb == Some(input))?;
+        Some(control.input)
+    }
+
     pub fn on_connect(&self, send: &mut dyn FnMut(&[u8])) {
         for message in &self.connect {
             send(message);
@@ -384,6 +390,8 @@ fn hex_bytes(text: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::learn::Learned;
+    use crate::route::{BuiltIn, Route, route};
     use dj_engine::{
         ChannelControl, DeckAction, FxControl, FxTarget, HotCue, MasterControl, Transport,
     };
@@ -540,6 +548,76 @@ mod tests {
         assert!((tempo(0x20, 0x01) - tempo(0x20, 0x00)).abs() < 0.0002);
     }
 
+    /// A fader moved, with learned bindings for its high bits (as made before there was
+    /// a preset): the commands sent.
+    fn moved_with_learned(learned: &[(&str, &str)], messages: &[[u8; 3]]) -> Vec<Command> {
+        let mut rig = Rig::flx4();
+        let mut learn = Learned::default();
+        for (midi, action) in learned {
+            learn.bind(midi.parse().unwrap(), action.parse().unwrap());
+        }
+        for bytes in messages {
+            let message = MidiMessage::parse(bytes);
+            let (input, ..) = MidiInput::from_message(&message).unwrap();
+            let built_in = BuiltIn {
+                target: rig.preset.target(input),
+                low_bits_of: rig.preset.low_bits_of(input),
+            };
+            match route(&learn, input, built_in) {
+                Route::Learned => {
+                    learn.on_message(
+                        &message,
+                        &mut rig.surface,
+                        &mut |c| rig.commands.push(c),
+                        &mut |e| rig.events.push(e),
+                    );
+                }
+                Route::BuiltIn => {
+                    rig.send(bytes);
+                }
+                Route::Drop => {}
+            }
+        }
+        rig.taken()
+    }
+
+    #[test]
+    fn learned_faders_keep_their_whole_range() {
+        let fader = |level| Command::channel(DeckId::A, ChannelControl::Fader(level));
+        let up = [[0xB0, 0x13, 0x7F], [0xB0, 0x33, 0x7F]];
+        // Learned as what it is anyway: precise, as if it weren't.
+        let same = moved_with_learned(&[("cc 1 0x13", "deck A fader")], &up);
+        assert_eq!(same, [fader(1.0)]);
+        // Learned as something else: that, and the low bits move nothing.
+        let other = moved_with_learned(&[("cc 1 0x13", "deck B fader")], &up);
+        assert_eq!(
+            other,
+            [Command::channel(DeckId::B, ChannelControl::Fader(1.0))]
+        );
+        // Knobs and the tempo fader reach both ends too.
+        let eq = moved_with_learned(
+            &[
+                ("cc 1 0x0F", "deck A eq low"),
+                ("cc 1 0x00", "deck A tempo"),
+            ],
+            &[
+                [0xB0, 0x0F, 0x7F],
+                [0xB0, 0x2F, 0x7F],
+                [0xB0, 0x00, 0x00],
+                [0xB0, 0x20, 0x00],
+            ],
+        );
+        assert_eq!(
+            eq,
+            [
+                Command::channel(DeckId::A, ChannelControl::EqLow(1.0)),
+                deck_a(DeckAction::SetTempo { fader: 1.0 })
+            ]
+        );
+        // Nothing learned: as ever.
+        assert_eq!(moved_with_learned(&[], &up), [fader(1.0)]);
+    }
+
     #[test]
     fn jogs_nudge_scratch_and_search() {
         let mut rig = Rig::flx4();
@@ -605,6 +683,39 @@ mod tests {
                 UiEvent::PadMode(DeckId::B, PadMode::Sampler),
                 UiEvent::Pad {
                     deck: DeckId::B,
+                    pad: 1,
+                    pressed: true
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn sampler_and_stem_pads_can_be_swapped() {
+        let mut rig = Rig::flx4();
+        rig.surface.swap_sampler_stems = true;
+        // The SAMPLER button, then its pads.
+        rig.send(&[0x90, 0x22, 0x7F]).send(&[0x90, 0x22, 0x00]);
+        assert_eq!(rig.events, [UiEvent::PadMode(DeckId::A, PadMode::Stems)]);
+        rig.events.clear();
+        rig.send(&[0x97, 0x31, 0x7F]).send(&[0x97, 0x31, 0x00]);
+        assert_eq!(
+            rig.taken(),
+            [deck_a(DeckAction::ToggleStem(dj_engine::Stem::ALL[1]))]
+        );
+        assert!(rig.events.is_empty(), "{:?}", rig.events);
+        // Its light, and those of its pads, are of the stems.
+        let lights = rig.lights(&EngineSnapshot::default());
+        assert!(lights.contains(&vec![0x90, 0x22, 0x7F]));
+        assert!(lights.contains(&vec![0x97, 0x30, 0x7F]), "stems play");
+        // KEYBOARD, which had the stems, has the sampler.
+        rig.send(&[0x97, 0x41, 0x7F]);
+        assert_eq!(
+            rig.events,
+            [
+                UiEvent::PadMode(DeckId::A, PadMode::Sampler),
+                UiEvent::Pad {
+                    deck: DeckId::A,
                     pad: 1,
                     pressed: true
                 }
