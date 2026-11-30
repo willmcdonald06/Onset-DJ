@@ -132,7 +132,10 @@ fn request_device(adapter: &wgpu::Adapter) -> anyhow::Result<(wgpu::Device, wgpu
 
 /// Rendering to a window.
 pub struct Gpu {
-    surface: wgpu::Surface<'static>,
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    /// `None` while the system has taken the window's surface away.
+    surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
 }
@@ -171,7 +174,9 @@ impl Gpu {
 
         let renderer = Renderer::new(device, queue, config.format);
         Ok(Self {
-            surface,
+            instance,
+            adapter,
+            surface: Some(surface),
             config,
             renderer,
         })
@@ -187,30 +192,63 @@ impl Gpu {
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.renderer.device, &self.config);
+        if let Some(surface) = &self.surface {
+            surface.configure(&self.renderer.device, &self.config);
+        }
     }
 
-    pub fn render(&mut self, scene: &Scene) -> anyhow::Result<()> {
+    /// Let go of the window's surface, which is about to go. The device stays.
+    pub fn suspend(&mut self) {
+        self.surface = None;
+    }
+
+    /// Draw to `window` again after [`Gpu::suspend`]; does nothing if it wasn't
+    /// suspended. Fails if what was set up for the old surface doesn't suit the new one.
+    pub fn resume(&mut self, window: &Arc<Window>) -> anyhow::Result<()> {
+        if self.surface.is_some() {
+            return Ok(());
+        }
+        let surface = self
+            .instance
+            .create_surface(Arc::clone(window))
+            .context("creating window surface")?;
+        let caps = surface.get_capabilities(&self.adapter);
+        anyhow::ensure!(
+            caps.formats.contains(&self.config.format),
+            "the window's surface changed format"
+        );
+        let size = window.inner_size();
+        self.surface = Some(surface);
+        self.resize(size.width.max(1), size.height.max(1));
+        Ok(())
+    }
+
+    /// Draw `scene`. Returns whether the window is taking frames: if not, trying again
+    /// at once would only spin.
+    pub fn render(&mut self, scene: &Scene) -> anyhow::Result<bool> {
         let device = &self.renderer.device;
-        let frame = match self.surface.get_current_texture() {
+        let Some(surface) = &self.surface else {
+            return Ok(false);
+        };
+        let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                 // Draw this one, reconfigure for the next.
-                self.surface.configure(device, &self.config);
+                surface.configure(device, &self.config);
                 frame
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
+                return Ok(false);
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(device, &self.config);
-                return Ok(());
+                surface.configure(device, &self.config);
+                return Ok(true);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 // Seen while a window changes size or mode; try again next frame.
                 tracing::warn!("surface validation error; reconfiguring");
-                self.surface.configure(device, &self.config);
-                return Ok(());
+                surface.configure(device, &self.config);
+                return Ok(false);
             }
         };
         let view = frame
@@ -221,7 +259,7 @@ impl Gpu {
         self.renderer.queue.present(frame);
         self.renderer.text.trim();
         self.renderer.popup_text.trim();
-        Ok(())
+        Ok(true)
     }
 }
 

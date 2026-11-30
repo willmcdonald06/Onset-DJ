@@ -25,7 +25,7 @@ checksum() {
 
 case "$(uname -s)" in
 Linux)
-    cargo build --release --locked -p dj-app
+    cargo build --release --locked -p dj-desktop
     name="onset-dj-$version-linux-$(uname -m)"
     out="dist/$name"
     rm -rf "$out"
@@ -39,7 +39,7 @@ Darwin)
     export MACOSX_DEPLOYMENT_TARGET=11.0
     targets=(aarch64-apple-darwin x86_64-apple-darwin)
     for target in "${targets[@]}"; do
-        cargo build --release --locked -p dj-app --target "$target"
+        cargo build --release --locked -p dj-desktop --target "$target"
     done
     name="onset-dj-$version-macos-universal"
     out="dist/$name"
@@ -70,7 +70,7 @@ Darwin)
 MINGW* | MSYS*)
     # The C and C++ runtime is linked in, so nothing else has to be installed.
     export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
-    cargo build --release --locked -p dj-app
+    cargo build --release --locked -p dj-desktop
     name="onset-dj-$version-windows-x86_64"
     out="dist/$name"
     rm -rf "$out"

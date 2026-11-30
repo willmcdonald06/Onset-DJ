@@ -7,6 +7,24 @@
 //! Not RT-safe.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Where the app keeps things, on systems where only what starts the app knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folders {
+    pub config: PathBuf,
+    pub data: PathBuf,
+    /// Tracks and recordings, where the user can get at them.
+    pub music: Option<PathBuf>,
+}
+
+static FOLDERS: OnceLock<Folders> = OnceLock::new();
+
+/// Use `folders` rather than the system's usual ones. Call it before anything else here;
+/// returns whether it was the first call (later ones change nothing).
+pub fn set_folders(folders: Folders) -> bool {
+    FOLDERS.set(folders).is_ok()
+}
 
 /// The user's home folder.
 pub fn home() -> Option<PathBuf> {
@@ -26,14 +44,22 @@ fn absolute(name: &str) -> Option<PathBuf> {
 }
 
 /// The app's settings folder: `~/.config/dj` (Linux),
-/// `~/Library/Application Support/dj` (macOS) or `%APPDATA%\dj` (Windows).
+/// `~/Library/Application Support/dj` (macOS, iOS) or `%APPDATA%\dj` (Windows), unless
+/// [`set_folders`] gave another.
 pub fn config_dir() -> PathBuf {
+    if let Some(folders) = FOLDERS.get() {
+        return folders.config.clone();
+    }
     app_dir("XDG_CONFIG_HOME", ".config", "APPDATA", "AppData/Roaming")
 }
 
 /// The app's data folder: `~/.local/share/dj` (Linux),
-/// `~/Library/Application Support/dj` (macOS) or `%LOCALAPPDATA%\dj` (Windows).
+/// `~/Library/Application Support/dj` (macOS, iOS) or `%LOCALAPPDATA%\dj` (Windows),
+/// unless [`set_folders`] gave another.
 pub fn data_dir() -> PathBuf {
+    if let Some(folders) = FOLDERS.get() {
+        return folders.data.clone();
+    }
     app_dir(
         "XDG_DATA_HOME",
         ".local/share",
@@ -44,7 +70,7 @@ pub fn data_dir() -> PathBuf {
 
 fn app_dir(xdg: &str, unix: &str, windows_variable: &str, windows: &str) -> PathBuf {
     let home = home().unwrap_or_default();
-    let base = if cfg!(target_os = "macos") {
+    let base = if cfg!(target_vendor = "apple") {
         home.join("Library/Application Support")
     } else if cfg!(windows) {
         absolute(windows_variable).unwrap_or_else(|| home.join(windows))
@@ -56,11 +82,19 @@ fn app_dir(xdg: &str, unix: &str, windows_variable: &str, windows: &str) -> Path
 
 /// The user's music folder, whether or not it exists.
 pub fn music_dir() -> Option<PathBuf> {
+    if let Some(folders) = FOLDERS.get() {
+        return folders.music.clone();
+    }
     #[cfg(windows)]
     if let Some(folder) = windows::music_dir() {
         return Some(folder);
     }
-    home().map(|home| home.join("Music"))
+    let name = match cfg!(target_os = "ios") {
+        // What the Files app shows of the app.
+        true => "Documents",
+        false => "Music",
+    };
+    home().map(|home| home.join(name))
 }
 
 /// `path` made absolute, with links resolved: the one form paths are stored and compared
@@ -136,10 +170,10 @@ pub enum Priority {
     Lowest,
 }
 
-/// Lower this thread's priority (Linux and Windows; does nothing elsewhere). Returns
+/// Lower this thread's priority (Linux, Android and Windows; does nothing elsewhere). Returns
 /// whether it could be.
 pub fn lower_thread_priority(priority: Priority) -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let nice = match priority {
             Priority::Low => 10,
@@ -155,7 +189,7 @@ pub fn lower_thread_priority(priority: Priority) -> bool {
     {
         windows::lower_thread_priority(priority)
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     {
         let _ = priority;
         true

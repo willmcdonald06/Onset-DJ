@@ -30,7 +30,8 @@ cargo run --release -- --help
 | `library` | SQLite library: tracks, analysis, hot cues; sidecar import | no |
 | `analysis` | Waveform summaries (3-band, multi-resolution), kick markers | no |
 | `ui` | `winit` + `wgpu` renderer | no |
-| `app` | Binary: wires it all together | no |
+| `app` | Wires it all together; a library, so each system can start it its own way | no |
+| `desktop` | The `dj` program: starts `app` on desktops | no |
 
 ## Rules
 

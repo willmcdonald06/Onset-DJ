@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
+dj-app = { path = "crates/app" }
 dj-engine = { path = "crates/engine" }
 dj-audio-io = { path = "crates/audio-io" }
 dj-control = { path = "crates/control" }

@@ -8,6 +8,7 @@ mod browser_view;
 mod chrome;
 mod cue_view;
 mod deck_view;
+mod grabs;
 mod layout;
 mod menu_view;
 mod mixer_view;
@@ -45,13 +46,14 @@ use dj_control::{ControlRequest, DeckTarget, GlobalTarget, Target, UiEvent};
 use dj_engine::BeatGrid;
 use dj_loader::{LoadEvent, Loader, TrackInfo};
 use dj_separate::Quality;
-use dj_ui::{Delegate, Flow, FrameSize, Input, Key, Scene};
+use dj_ui::{Delegate, Flow, FrameSize, Input, Key, PointerId, Scene};
 use std::sync::mpsc;
 
 use browser_view::BrowserView;
 use chrome::TopBar;
 use cue_view::CueEditor;
 use deck_view::{DeckView, KeyDisplay};
+use grabs::{Grab, Grabs, RollAfter};
 use layout::{Area, Layout};
 use menu_view::{ContextMenu, Entry, MenuItem, MenuView};
 use mixer_view::MixerView;
@@ -250,8 +252,8 @@ pub struct Frontend {
     hits: Vec<Hit>,
     /// The last frame's UI scale (physical pixels per logical pixel).
     scale: f32,
-    /// What the mouse or finger is holding.
-    grab: Option<Grab>,
+    /// What the mouse and each finger are holding.
+    grabs: Grabs,
     /// The last slider pressed and when, for double-click resets.
     last_slider_press: Option<(Slider, Instant)>,
     /// Where hot cues are kept; `None` if it couldn't be opened.
@@ -302,8 +304,6 @@ pub struct Frontend {
     menu: Option<ContextMenu>,
     /// DELETE was pressed once on the crate or playlist being viewed.
     delete_armed: bool,
-    /// Where the pointer is, for drag feedback.
-    pointer: (f32, f32),
     last_stats_log: Instant,
     last_xruns: u64,
     recorder: Option<Recorder>,
@@ -376,7 +376,7 @@ impl Frontend {
             waiting_notices: Vec::new(),
             hits: Vec::new(),
             scale: 1.0,
-            grab: None,
+            grabs: Grabs::default(),
             last_slider_press: None,
             library,
             settings,
@@ -407,7 +407,6 @@ impl Frontend {
             cue_editor: None,
             menu: None,
             delete_armed: false,
-            pointer: (0.0, 0.0),
             last_stats_log: Instant::now(),
             last_xruns: 0,
             recorder,
@@ -492,11 +491,16 @@ impl Frontend {
     }
 
     fn save_session(&mut self) {
+        if self.last_session_save.elapsed() >= SESSION_SAVE {
+            self.write_session();
+        }
+    }
+
+    fn write_session(&mut self) {
         let Some(file) = &self.session_file else {
             return;
         };
-        let restoring = self.restoring.iter().any(Option::is_some);
-        if restoring || self.last_session_save.elapsed() < SESSION_SAVE {
+        if self.restoring.iter().any(Option::is_some) {
             return;
         }
         self.last_session_save = Instant::now();
@@ -589,7 +593,6 @@ impl Frontend {
                 self.send(Command::deck(deck, action));
             }
             UiAction::Cue(deck) => {
-                self.cue_held = Some(deck);
                 self.send(Command::deck(deck, DeckAction::CuePress));
             }
             UiAction::Tempo(deck, step) => self.adjust_tempo_of(deck, step),
@@ -676,28 +679,10 @@ impl Frontend {
         }
     }
 
-    /// The button being held, to draw it pressed.
-    fn pressed_action(&self) -> Option<UiAction> {
-        match self.grab {
-            Some(Grab::Button { action, .. }) => Some(action),
-            _ => None,
-        }
-    }
-
-    /// Fire a held repeating button (tempo, nudge, zoom) at the repeat rate.
-    fn repeat_held_button(&mut self) {
-        if let Some(Grab::Button {
-            action,
-            next_repeat,
-        }) = self.grab
-        {
-            if action.repeats() && Instant::now() >= next_repeat {
-                self.press(action);
-                self.grab = Some(Grab::Button {
-                    action,
-                    next_repeat: Instant::now() + REPEAT_INTERVAL,
-                });
-            }
+    /// Fire held repeating buttons (tempo, nudge, zoom) at the repeat rate.
+    fn repeat_held_buttons(&mut self) {
+        for action in self.grabs.due(Instant::now(), REPEAT_INTERVAL) {
+            self.press(action);
         }
     }
 
@@ -950,7 +935,9 @@ impl Frontend {
         (entries, sub)
     }
 
-    fn pointer_down(&mut self, x: f32, y: f32) {
+    fn pointer_down(&mut self, pointer: PointerId, x: f32, y: f32) {
+        // Its release never came.
+        self.pointer_cancel(pointer);
         if self.learning.is_some() && self.learn_pick(x, y) {
             return;
         }
@@ -974,10 +961,15 @@ impl Frontend {
         else {
             return;
         };
+        // Two fingers on one control would fight over it: the first keeps it.
+        if self.grabs.holds(hit.control) {
+            return;
+        }
+        let mut grab = None;
         match hit.control {
             Control::Button(action) => {
                 self.press(action);
-                self.grab = Some(Grab::Button {
+                grab = Some(Grab::Button {
                     action,
                     next_repeat: Instant::now() + REPEAT_DELAY,
                 });
@@ -992,7 +984,7 @@ impl Frontend {
                     true => self.send(slider.command(slider.default_unit())),
                     false => self.drag_slider(slider, drag, from_unit, y, (x, y)),
                 }
-                self.grab = Some(Grab::Slider {
+                grab = Some(Grab::Slider {
                     slider,
                     drag,
                     from_y: y,
@@ -1001,7 +993,7 @@ impl Frontend {
             }
             Control::Overview(deck, length) => {
                 self.scrub(deck, hit.area, length, x);
-                self.grab = Some(Grab::Overview {
+                grab = Some(Grab::Overview {
                     deck,
                     area: hit.area,
                     length,
@@ -1071,7 +1063,7 @@ impl Frontend {
                     self.last_row_click = None;
                 }
                 if let Some(track) = self.browser.selected_id() {
-                    self.grab = Some(Grab::Row {
+                    grab = Some(Grab::Row {
                         track,
                         from: (x, y),
                         dragging: false,
@@ -1080,7 +1072,7 @@ impl Frontend {
             }
             Control::Waveform(deck, frames_per_pixel) => {
                 let vertical = self.settings.display_mode == DisplayMode::Vertical;
-                self.grab = Some(Grab::Waveform {
+                grab = Some(Grab::Waveform {
                     deck,
                     frames_per_pixel,
                     last_x: if vertical {
@@ -1092,6 +1084,9 @@ impl Frontend {
                     moved: false,
                 });
             }
+        }
+        if let Some(grab) = grab {
+            self.grabs.take(pointer, (x, y), grab);
         }
     }
 
@@ -1123,9 +1118,9 @@ impl Frontend {
         }
     }
 
-    fn pointer_move(&mut self, x: f32, y: f32) {
-        self.pointer = (x, y);
-        if self.menu.is_some() {
+    fn pointer_move(&mut self, pointer: PointerId, x: f32, y: f32) {
+        let holding = self.grabs.moved(pointer, (x, y));
+        if self.menu.is_some() && !holding {
             let hover = self
                 .hits
                 .iter()
@@ -1147,17 +1142,20 @@ impl Frontend {
             }
             return;
         }
-        match self.grab {
+        match self.grabs.get(pointer) {
             Some(Grab::Row {
                 track,
                 from,
                 dragging: false,
             }) if (x - from.0).abs() + (y - from.1).abs() > DRAG_START => {
-                self.grab = Some(Grab::Row {
-                    track,
-                    from,
-                    dragging: true,
-                });
+                self.grabs.set(
+                    pointer,
+                    Grab::Row {
+                        track,
+                        from,
+                        dragging: true,
+                    },
+                );
             }
             Some(Grab::Slider {
                 slider,
@@ -1191,13 +1189,16 @@ impl Frontend {
                 let rate = self.engine.snapshot().sample_rate as f64;
                 let seconds = (-dx as f64 * frames_per_pixel / rate) as f32;
                 self.send(Command::deck(deck, DeckAction::ScratchMove { seconds }));
-                self.grab = Some(Grab::Waveform {
-                    deck,
-                    frames_per_pixel,
-                    last_x: along,
-                    vertical,
-                    moved: true,
-                });
+                self.grabs.set(
+                    pointer,
+                    Grab::Waveform {
+                        deck,
+                        frames_per_pixel,
+                        last_x: along,
+                        vertical,
+                        moved: true,
+                    },
+                );
             }
             _ => {}
         }
@@ -1207,7 +1208,6 @@ impl Frontend {
     fn release(&mut self, action: UiAction) {
         match action {
             UiAction::Cue(deck) => {
-                self.cue_held = None;
                 self.send(Command::deck(deck, DeckAction::CueRelease));
             }
             UiAction::HotCue(deck, slot) => {
@@ -1255,16 +1255,14 @@ impl Frontend {
         }
     }
 
-    fn pointer_up(&mut self) {
-        match self.grab {
-            Some(Grab::Button { action, .. }) => self.release(action),
+    fn pointer_up(&mut self, pointer: PointerId, x: f32, y: f32) {
+        match self.grabs.get(pointer) {
             // A track dropped on a crate or playlist goes into it.
             Some(Grab::Row {
                 track,
                 dragging: true,
                 ..
             }) => {
-                let (x, y) = self.pointer;
                 let target = self.hits.iter().rev().find_map(|h| match h.control {
                     Control::Collection(index) if h.area.contains(x, y) => Some(index),
                     _ => None,
@@ -1287,12 +1285,40 @@ impl Frontend {
             Some(Grab::Waveform {
                 deck, moved: false, ..
             }) => self.selected = deck,
+            _ => {}
+        }
+        self.pointer_cancel(pointer);
+    }
+
+    /// A pointer lets go of what it holds: nothing is dropped or picked, but what acts
+    /// while held stops.
+    fn pointer_cancel(&mut self, pointer: PointerId) {
+        match self.grabs.get(pointer) {
+            Some(Grab::Button {
+                action: UiAction::Roll(deck, _),
+                ..
+            }) => match self.grabs.roll_after(pointer, deck) {
+                RollAfter::Ends => self.send(Command::deck(deck, DeckAction::RollRelease)),
+                RollAfter::CarriesOn => {}
+                RollAfter::Becomes(action) => self.press(action),
+            },
+            Some(Grab::Button { action, .. }) => self.release(action),
             Some(Grab::Waveform {
                 deck, moved: true, ..
             }) => self.send(Command::deck(deck, DeckAction::ScratchEnd)),
             _ => {}
         }
-        self.grab = None;
+        self.grabs.release(pointer);
+    }
+
+    /// Let go of everything held: by the mouse, fingers and the CUE key.
+    fn release_all(&mut self) {
+        for pointer in self.grabs.pointers() {
+            self.pointer_cancel(pointer);
+        }
+        if let Some(deck) = self.cue_held.take() {
+            self.send(Command::deck(deck, DeckAction::CueRelease));
+        }
     }
 
     /// A stem was muted on a deck (from anywhere) whose track has no stems: get them,
@@ -1735,6 +1761,18 @@ impl Frontend {
 
     fn notify(&mut self, message: String) {
         self.notice = Some((message, Instant::now()));
+    }
+
+    /// Take the notice down once it has been up long enough, for the next if any.
+    fn expire_notice(&mut self) {
+        let expired = |(_, posted): &(String, Instant)| posted.elapsed() >= NOTICE_SECONDS;
+        if self.notice.as_ref().is_some_and(expired) {
+            self.notice = None;
+            if !self.waiting_notices.is_empty() {
+                let next = self.waiting_notices.remove(0);
+                self.notify(next);
+            }
+        }
     }
 
     fn load(&mut self, path: PathBuf) {
@@ -2417,13 +2455,19 @@ impl Frontend {
     /// Save the sampler's level, sync and modes when they change (at most once a
     /// second, since the level knob changes continuously while dragged).
     fn persist_sampler(&mut self, state: &EngineSnapshot) {
+        if self.last_sampler_save.elapsed() >= Duration::from_secs(1) {
+            self.write_sampler(state);
+        }
+    }
+
+    fn write_sampler(&mut self, state: &EngineSnapshot) {
         let sampler = &state.sampler;
         let bank = &self.settings.sampler;
         let modes = sampler.slots.map(|slot| slot.mode);
         let changed = (bank.level - sampler.level).abs() > 0.001
             || bank.sync != sampler.sync
             || bank.modes != modes;
-        if !changed || self.last_sampler_save.elapsed() < Duration::from_secs(1) {
+        if !changed {
             return;
         }
         // Until the engine has the saved bank, it reports defaults: don't save those.
@@ -2778,9 +2822,28 @@ impl Frontend {
         Some(id)
     }
 
+    /// The key each deck sounds in now, and how far from its track's own in semitones:
+    /// without key lock, tempo moves it.
+    fn sounding_keys(&self, state: &EngineSnapshot) -> [Option<(MusicalKey, i32)>; DECKS] {
+        DeckId::ALL.map(|deck| {
+            let d = state.deck(deck);
+            let (info, analysis) = self.info(deck, d);
+            info?;
+            let key = self.decks[deck.index()]
+                .stored_key
+                .or_else(|| analysis.and_then(|a| a.key).map(|k| k.key))?;
+            let shift = match d.key_lock {
+                true => 0,
+                false => (12.0 * (d.tempo_rate as f64).log2()).round() as i32,
+            };
+            Some((key.transposed(shift), shift))
+        })
+    }
+
     /// Count listening time and mark tracks played; point Matching at the lead deck;
     /// hold off background library work while anything plays.
-    fn follow_the_mix(&mut self, state: &EngineSnapshot, keys: [Option<MusicalKey>; DECKS]) {
+    fn follow_the_mix(&mut self, state: &EngineSnapshot) {
+        let keys = self.sounding_keys(state);
         if let Some(worker) = &self.worker {
             let playing = DeckId::ALL
                 .iter()
@@ -2825,7 +2888,7 @@ impl Frontend {
                 title,
                 // Rounded, so a moving fader doesn't re-sort the list every frame.
                 bpm: d.bpm(state.sample_rate).map(|b| (b * 10.0).round() / 10.0),
-                key: keys[deck.index()],
+                key: keys[deck.index()].map(|(key, _)| key),
                 // The decks' tracks, and copies of them (the same song on a USB drive).
                 exclude: self
                     .decks
@@ -3368,16 +3431,19 @@ impl Delegate for Frontend {
         match input {
             Input::FileDropped(path) if path.is_dir() => self.add_music_folder(path),
             Input::FileDropped(path) => self.load(path),
-            Input::PointerDown { x, y } if self.menu.is_some() => self.menu_click(x, y),
-            Input::PointerDown { x, y } if self.cue_editor.is_some() => self.cue_editor_click(x, y),
-            Input::PointerDown { x, y } => self.pointer_down(x, y),
+            Input::PointerDown { x, y, .. } if self.menu.is_some() => self.menu_click(x, y),
+            Input::PointerDown { x, y, .. } if self.cue_editor.is_some() => {
+                self.cue_editor_click(x, y)
+            }
+            Input::PointerDown { id, x, y } => self.pointer_down(id, x, y),
             Input::SecondaryDown { x, y } => self.secondary_down(x, y),
-            Input::PointerMove { x, y } => self.pointer_move(x, y),
+            Input::PointerMove { id, x, y } => self.pointer_move(id, x, y),
             Input::KeyDown {
                 key: Key::Escape, ..
             } if self.menu.is_some() => self.menu = None,
             Input::Text(text) => self.type_text(&text),
-            Input::PointerUp { .. } => self.pointer_up(),
+            Input::PointerUp { id, x, y } => self.pointer_up(id, x, y),
+            Input::PointerCancel { id } => self.pointer_cancel(id),
             Input::Scroll { x, y, lines } => self.scroll(x, y, lines),
             Input::KeyDown { key, .. } if self.cue_editor.is_some() => self.cue_editor_key(key),
             Input::KeyDown { repeat: false, .. } if self.show_help => self.show_help = false,
@@ -3491,9 +3557,8 @@ impl Delegate for Frontend {
         Flow::Continue
     }
 
-    fn scene(&mut self, size: FrameSize) -> Scene {
-        self.scale = size.scale;
-        self.repeat_held_button();
+    fn tick(&mut self) {
+        self.repeat_held_buttons();
         match self.audio.watchdog() {
             Some(Ok(Rescue::Moved { device })) => {
                 self.notify(format!(
@@ -3520,6 +3585,23 @@ impl Delegate for Frontend {
         let state = self.engine.snapshot();
         self.persist_cues(&state);
         self.persist_sampler(&state);
+        self.follow_the_mix(&state);
+        self.expire_notice();
+    }
+
+    fn on_suspend(&mut self) {
+        self.release_all();
+        self.poll_loader();
+        let state = self.engine.snapshot();
+        self.persist_cues(&state);
+        // What is saved at most so often is saved now.
+        self.write_session();
+        self.write_sampler(&state);
+    }
+
+    fn scene(&mut self, size: FrameSize) -> Scene {
+        self.scale = size.scale;
+        let state = self.engine.snapshot();
         let stats = self.stats.snapshot();
         let peaks: [f32; DECKS + 1] = std::array::from_fn(|i| match i {
             DECKS => state.main_peak,
@@ -3534,7 +3616,7 @@ impl Delegate for Frontend {
         if !shown.contains(&self.selected) {
             self.selected = DeckId::A;
         }
-        let mut painter = Painter::new(size.scale, self.pressed_action());
+        let mut painter = Painter::new(size.scale, self.grabs.buttons());
         painter.cue_labels = std::array::from_fn(|d| self.decks[d].cue_labels.clone());
         let style = self.settings.waveform;
 
@@ -3542,20 +3624,7 @@ impl Delegate for Frontend {
         let base_fpp = self.zoom_seconds * state.sample_rate as f64 / layout.wave_length() as f64;
         let analyses = DeckId::ALL.map(|deck| self.info(deck, state.deck(deck)).1);
 
-        // The key each deck sounds in now: without key lock, tempo moves it too.
-        let keys = DeckId::ALL.map(|deck| {
-            let d = state.deck(deck);
-            let (info, analysis) = self.info(deck, d);
-            info?;
-            let key = self.decks[deck.index()]
-                .stored_key
-                .or_else(|| analysis.and_then(|a| a.key).map(|k| k.key))?;
-            let shift = match d.key_lock {
-                true => 0,
-                false => (12.0 * (d.tempo_rate as f64).log2()).round() as i32,
-            };
-            Some((key.transposed(shift), shift))
-        });
+        let keys = self.sounding_keys(&state);
 
         // The phase offset only means something while two decks play: those two, or
         // with more, the lead deck against the selected one (or the next playing).
@@ -3694,24 +3763,15 @@ impl Delegate for Frontend {
             });
         }
 
-        let drag = match self.grab {
-            Some(Grab::Row {
-                track,
-                dragging: true,
-                ..
-            }) => self
-                .browser
-                .rows()
-                .find(|t| t.id == track)
-                .map(|t| (t.title.clone(), self.pointer)),
-            _ => None,
-        };
-        self.follow_the_mix(&state, keys.map(|k| k.map(|(key, _)| key)));
+        let drag = self.grabs.dragged_track().and_then(|(id, at)| {
+            let track = self.browser.rows().find(|t| t.id == id)?;
+            Some((track.title.clone(), at))
+        });
         let loaded = DeckId::ALL.map(|deck| self.decks[deck.index()].library_id.flatten());
         self.drop_zones = DeckId::ALL.map(|deck| [layout.deck(deck), layout.waveform(deck)]);
         let drop_deck = drag
             .as_ref()
-            .and_then(|_| self.deck_under(self.pointer.0, self.pointer.1));
+            .and_then(|(_, (x, y))| self.deck_under(*x, *y));
         self.browser_visible = painter.browser(BrowserView {
             area: layout.browser,
             browser: &self.browser,
@@ -3734,17 +3794,8 @@ impl Delegate for Frontend {
             delete_armed: self.delete_armed,
         });
 
-        if let Some((message, posted)) = &self.notice {
-            match posted.elapsed() < NOTICE_SECONDS {
-                true => painter.notice(&layout, message),
-                false => {
-                    self.notice = None;
-                    if !self.waiting_notices.is_empty() {
-                        let next = self.waiting_notices.remove(0);
-                        self.notify(next);
-                    }
-                }
-            }
+        if let Some((message, _)) = &self.notice {
+            painter.notice(&layout, message);
         }
         // The menu's track can go (a rescan, a search typed by the controller).
         if let Some(menu) = &self.menu {
@@ -4262,42 +4313,6 @@ enum Control {
 struct Hit {
     area: Area,
     control: Control,
-}
-
-/// What the pointer is holding.
-#[derive(Debug, Clone, Copy)]
-enum Grab {
-    Button {
-        action: UiAction,
-        next_repeat: Instant,
-    },
-    Slider {
-        slider: Slider,
-        drag: Drag,
-        /// Pointer height and the control's value when grabbed (for knobs).
-        from_y: f32,
-        from_unit: f32,
-    },
-    Overview {
-        deck: DeckId,
-        area: Area,
-        length: u64,
-    },
-    /// A browser row pressed; dragging it onto a crate or playlist adds it there.
-    Row {
-        track: i64,
-        from: (f32, f32),
-        dragging: bool,
-    },
-    Waveform {
-        deck: DeckId,
-        frames_per_pixel: f64,
-        /// The pointer along the waveform's time axis (x, or y when vertical).
-        last_x: f32,
-        vertical: bool,
-        /// Dragged (and so scratching) rather than just clicked.
-        moved: bool,
-    },
 }
 
 fn on_off(on: bool) -> String {

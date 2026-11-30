@@ -20,14 +20,18 @@ pub use scene::{Align, Color, Rect, Scene, Shape, Text, WaveformStyle, WaveformV
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::event::{
     ElementState, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
 };
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::{Window, WindowId};
+
+/// For shells that build their own (Android hands the app one).
+pub use winit::event_loop::EventLoop;
 
 /// Keys the app cares about. Kept small so winit types don't leak into the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +50,13 @@ pub enum Key {
     Char(char),
 }
 
+/// Which mouse or finger an input comes from. A finger keeps its id until it is lifted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PointerId {
+    Mouse,
+    Touch(u64),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     KeyDown {
@@ -59,18 +70,26 @@ pub enum Input {
     FileDropped(PathBuf),
     /// Left mouse button or a finger went down, in physical pixels.
     PointerDown {
+        id: PointerId,
         x: f32,
         y: f32,
     },
     /// The pointer moved (reported whether or not it is down).
     PointerMove {
+        id: PointerId,
         x: f32,
         y: f32,
     },
     /// The button or finger was released.
     PointerUp {
+        id: PointerId,
         x: f32,
         y: f32,
+    },
+    /// The system took the finger over (a system gesture, say): let go of what it
+    /// holds, without doing what lifting it there would.
+    PointerCancel {
+        id: PointerId,
     },
     /// The right mouse button went down (for context menus), in physical pixels.
     SecondaryDown {
@@ -108,12 +127,19 @@ pub struct FrameSize {
 /// The app side of the UI.
 pub trait Delegate {
     fn on_input(&mut self, input: Input) -> Flow;
+    /// Everything that must go on whether or not anything is drawn. Called before every
+    /// frame, and about every [`TICK`] while there are no frames (the app is in the
+    /// background).
+    fn tick(&mut self) {}
     /// Build the scene for the next frame, in physical pixels.
     fn scene(&mut self, size: FrameSize) -> Scene;
     /// The window title. Called every frame; the window is only updated on change.
     fn title(&mut self) -> Option<String> {
         None
     }
+    /// The app is leaving the screen (phones and tablets). Its fingers are gone, and it
+    /// may be ended without another word, so anything worth keeping should be saved.
+    fn on_suspend(&mut self) {}
     /// The app is quitting as asked (not because something failed).
     fn on_exit(&mut self) {}
 }
@@ -181,6 +207,15 @@ fn event_loop(config: &WindowConfig) -> anyhow::Result<EventLoop<()>> {
 /// delegate asks to exit.
 pub fn run<D: Delegate>(config: WindowConfig, delegate: D) -> anyhow::Result<()> {
     let event_loop = event_loop(&config)?;
+    run_on(event_loop, config, delegate)
+}
+
+/// [`run`] on an event loop the caller built.
+pub fn run_on<D: Delegate>(
+    event_loop: EventLoop<()>,
+    config: WindowConfig,
+    delegate: D,
+) -> anyhow::Result<()> {
     // Redraw continuously; presentation is paced by vsync (FIFO).
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App {
@@ -191,7 +226,9 @@ pub fn run<D: Delegate>(config: WindowConfig, delegate: D) -> anyhow::Result<()>
         error: None,
         title: String::new(),
         cursor: (0.0, 0.0),
-        touch: None,
+        hidden: false,
+        last_tick: Instant::now(),
+        retry_at: None,
         failed_frames: 0,
     };
     event_loop.run_app(&mut app)?;
@@ -211,8 +248,11 @@ struct App<D> {
     title: String,
     /// Last cursor position, for mouse button events (which carry none).
     cursor: (f32, f32),
-    /// The finger being tracked; other simultaneous touches are ignored for now.
-    touch: Option<u64>,
+    /// In the background: ticking, but not drawing.
+    hidden: bool,
+    last_tick: Instant,
+    /// The last frame couldn't be shown: when to try the next.
+    retry_at: Option<Instant>,
     /// Frames in a row that failed to render; the app gives up after
     /// [`MAX_FAILED_FRAMES`].
     failed_frames: u32,
@@ -220,19 +260,26 @@ struct App<D> {
 
 /// About five seconds of frames that all fail to render: something is badly wrong.
 const MAX_FAILED_FRAMES: u32 = 300;
+/// How often the delegate ticks while nothing is drawn.
+pub const TICK: Duration = Duration::from_millis(50);
+/// How long to wait when a frame couldn't be shown: nothing else paces the loop then.
+const FRAME_RETRY: Duration = Duration::from_millis(16);
 /// The smallest window the layout works in (logical pixels).
 const MIN_WINDOW: (u32, u32) = (800, 500);
 
 impl<D: Delegate> App<D> {
     fn create_window(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<()> {
-        let mut attributes = Window::default_attributes()
-            .with_title(self.config.title.clone())
-            .with_inner_size(winit::dpi::LogicalSize::new(
-                self.config.width,
-                self.config.height,
-            ))
-            .with_min_inner_size(winit::dpi::LogicalSize::new(MIN_WINDOW.0, MIN_WINDOW.1))
-            .with_resizable(true);
+        let mut attributes = Window::default_attributes().with_title(self.config.title.clone());
+        // Elsewhere the window is the screen (or the share of it the system gives).
+        if cfg!(not(any(target_os = "ios", target_os = "android"))) {
+            attributes = attributes
+                .with_inner_size(winit::dpi::LogicalSize::new(
+                    self.config.width,
+                    self.config.height,
+                ))
+                .with_min_inner_size(winit::dpi::LogicalSize::new(MIN_WINDOW.0, MIN_WINDOW.1))
+                .with_resizable(true);
+        }
         if let Some((rgba, size)) = &self.config.icon {
             match winit::window::Icon::from_rgba(rgba.clone(), *size, *size) {
                 Ok(icon) => attributes = attributes.with_window_icon(Some(icon)),
@@ -264,6 +311,26 @@ impl<D: Delegate> App<D> {
         }
     }
 
+    fn tick(&mut self) {
+        self.last_tick = Instant::now();
+        self.delegate.tick();
+    }
+
+    /// Back on screen: get the window's surface again if it was taken away.
+    fn resume(&mut self, event_loop: &ActiveEventLoop, window: &Arc<Window>) -> anyhow::Result<()> {
+        let resumed = match self.gpu.as_mut() {
+            Some(gpu) => gpu.resume(window),
+            None => Err(anyhow::anyhow!("no GPU")),
+        };
+        if let Err(err) = resumed {
+            tracing::warn!("starting the GPU again: {err:#}");
+            // The old one goes first: a window has one surface at a time.
+            self.gpu = None;
+            self.gpu = Some(gpu::Gpu::new(event_loop, Arc::clone(window))?);
+        }
+        Ok(())
+    }
+
     fn fail(&mut self, event_loop: &ActiveEventLoop, err: anyhow::Error) {
         tracing::error!("UI error: {err:#}");
         self.error = Some(err);
@@ -280,11 +347,29 @@ impl<D: Delegate> ApplicationHandler for App<D> {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
+        let result = match self.window.clone() {
+            Some(window) => self.resume(event_loop, &window),
+            None => self.create_window(event_loop),
+        };
+        match result {
+            Ok(()) => {
+                self.hidden = false;
+                self.retry_at = None;
+                self.failed_frames = 0;
+            }
+            Err(err) => self.fail(event_loop, err),
         }
-        if let Err(err) = self.create_window(event_loop) {
-            self.fail(event_loop, err);
+    }
+
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.delegate.on_suspend();
+        // Android takes the window's surface away. On iOS this only means the app isn't
+        // in front (a call, Control Centre): it stays on screen until it's occluded.
+        if cfg!(not(target_os = "ios")) {
+            self.hidden = true;
+            if let Some(gpu) = self.gpu.as_mut() {
+                gpu.suspend();
+            }
         }
     }
 
@@ -296,6 +381,9 @@ impl<D: Delegate> ApplicationHandler for App<D> {
                     gpu.resize(size.width, size.height);
                 }
             }
+            // In the background, where iOS ends apps that draw. (On desktops an occluded
+            // window may still be captured, by streaming software say.)
+            WindowEvent::Occluded(occluded) if cfg!(target_os = "ios") => self.hidden = occluded,
             // F11 toggles fullscreen, handled here as it is the window's business.
             WindowEvent::KeyboardInput { event, .. }
                 if event.logical_key == WinitKey::Named(NamedKey::F11) =>
@@ -330,7 +418,8 @@ impl<D: Delegate> ApplicationHandler for App<D> {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x as f32, position.y as f32);
                 let (x, y) = self.cursor;
-                self.send(event_loop, Input::PointerMove { x, y });
+                let id = PointerId::Mouse;
+                self.send(event_loop, Input::PointerMove { id, x, y });
             }
             WindowEvent::MouseInput {
                 state,
@@ -338,9 +427,10 @@ impl<D: Delegate> ApplicationHandler for App<D> {
                 ..
             } => {
                 let (x, y) = self.cursor;
+                let id = PointerId::Mouse;
                 let input = match state {
-                    ElementState::Pressed => Input::PointerDown { x, y },
-                    ElementState::Released => Input::PointerUp { x, y },
+                    ElementState::Pressed => Input::PointerDown { id, x, y },
+                    ElementState::Released => Input::PointerUp { id, x, y },
                 };
                 self.send(event_loop, input);
             }
@@ -363,23 +453,14 @@ impl<D: Delegate> ApplicationHandler for App<D> {
             }
             WindowEvent::Touch(touch) => {
                 let (x, y) = (touch.location.x as f32, touch.location.y as f32);
-                let input = match (touch.phase, self.touch) {
-                    (TouchPhase::Started, None) => {
-                        self.touch = Some(touch.id);
-                        Some(Input::PointerDown { x, y })
-                    }
-                    (TouchPhase::Moved, Some(id)) if id == touch.id => {
-                        Some(Input::PointerMove { x, y })
-                    }
-                    (TouchPhase::Ended | TouchPhase::Cancelled, Some(id)) if id == touch.id => {
-                        self.touch = None;
-                        Some(Input::PointerUp { x, y })
-                    }
-                    _ => None,
+                let id = PointerId::Touch(touch.id);
+                let input = match touch.phase {
+                    TouchPhase::Started => Input::PointerDown { id, x, y },
+                    TouchPhase::Moved => Input::PointerMove { id, x, y },
+                    TouchPhase::Ended => Input::PointerUp { id, x, y },
+                    TouchPhase::Cancelled => Input::PointerCancel { id },
                 };
-                if let Some(input) = input {
-                    self.send(event_loop, input);
-                }
+                self.send(event_loop, input);
             }
             WindowEvent::DroppedFile(path) => {
                 if self.delegate.on_input(Input::FileDropped(path)) == Flow::Exit {
@@ -387,6 +468,10 @@ impl<D: Delegate> ApplicationHandler for App<D> {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if self.hidden {
+                    return;
+                }
+                self.tick();
                 let Some(gpu) = self.gpu.as_mut() else {
                     return;
                 };
@@ -402,9 +487,16 @@ impl<D: Delegate> ApplicationHandler for App<D> {
                 });
                 // One bad frame (a surface mid-resize, say) shouldn't end the app; only
                 // give up if nothing renders for a while.
+                self.retry_at = None;
                 match gpu.render(&scene) {
-                    Ok(()) => self.failed_frames = 0,
+                    Ok(shown) => {
+                        self.failed_frames = 0;
+                        if !shown {
+                            self.retry_at = Some(Instant::now() + FRAME_RETRY);
+                        }
+                    }
                     Err(err) => {
+                        self.retry_at = Some(Instant::now() + FRAME_RETRY);
                         self.failed_frames += 1;
                         if self.failed_frames == 1 {
                             tracing::warn!("frame failed to render: {err:#}");
@@ -428,9 +520,23 @@ impl<D: Delegate> ApplicationHandler for App<D> {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(window) = self.window.as_ref() {
-            window.request_redraw();
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Frames tick too, so this is for when there are none.
+        if self.last_tick.elapsed() >= TICK {
+            self.tick();
+        }
+        let wait = match (self.hidden, self.retry_at) {
+            (true, _) => Some(self.last_tick + TICK),
+            (false, Some(at)) if at > Instant::now() => Some(at),
+            (false, _) => None,
+        };
+        match (wait, self.window.as_ref()) {
+            (Some(at), _) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
+            (None, Some(window)) => {
+                event_loop.set_control_flow(ControlFlow::Poll);
+                window.request_redraw();
+            }
+            (None, None) => {}
         }
     }
 }

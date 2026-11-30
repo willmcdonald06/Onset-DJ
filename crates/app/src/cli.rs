@@ -30,9 +30,9 @@ pub enum Mode {
         keys: String,
         /// Width and height in pixels, and the UI scale in percent.
         size: (u32, u32, u32),
-        /// A mouse drag from one point to another (pixels), done halfway through
+        /// Drags from one point to another (pixels), together, done halfway through
         /// after the keys and released three quarters of the way in.
-        drag: Option<((i32, i32), (i32, i32))>,
+        drags: Vec<((i32, i32), (i32, i32))>,
         /// A right click at a point (pixels), done just after the drag.
         right_click: Option<(i32, i32)>,
         /// Then a pointer move to a point (to hover a menu line).
@@ -83,9 +83,9 @@ pub struct Cli {
     pub recordings: Option<PathBuf>,
 }
 
-impl Cli {
-    pub fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
-        let mut cli = Cli {
+impl Default for Cli {
+    fn default() -> Self {
+        Self {
             mode: Mode::Window,
             overrides: Overrides::default(),
             channels: None,
@@ -100,7 +100,13 @@ impl Cli {
             library: None,
             music: Vec::new(),
             recordings: None,
-        };
+        }
+    }
+}
+
+impl Cli {
+    pub fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
+        let mut cli = Cli::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -113,24 +119,38 @@ impl Cli {
                 "--midi-monitor-all" => cli.mode = Mode::MidiMonitor { all: true },
                 "--screenshot" => {
                     let path = PathBuf::from(value(&mut args, &arg)?);
-                    let (millis, keys, size, drag, right_click, hover) = match &cli.mode {
+                    let (millis, keys, size, drags, right_click, hover) = match &cli.mode {
                         Mode::Screenshot {
                             millis,
                             keys,
                             size,
-                            drag,
+                            drags,
                             right_click,
                             hover,
                             ..
-                        } => (*millis, keys.clone(), *size, *drag, *right_click, *hover),
-                        _ => (3000, String::new(), (1280, 800, 100), None, None, None),
+                        } => (
+                            *millis,
+                            keys.clone(),
+                            *size,
+                            drags.clone(),
+                            *right_click,
+                            *hover,
+                        ),
+                        _ => (
+                            3000,
+                            String::new(),
+                            (1280, 800, 100),
+                            Vec::new(),
+                            None,
+                            None,
+                        ),
                     };
                     cli.mode = Mode::Screenshot {
                         path,
                         millis,
                         keys,
                         size,
-                        drag,
+                        drags,
                         right_click,
                         hover,
                     };
@@ -150,7 +170,7 @@ impl Cli {
                         format!("--screenshot-drag takes X1,Y1:X2,Y2 in pixels, not {text:?}")
                     })?;
                     match &mut cli.mode {
-                        Mode::Screenshot { drag, .. } => *drag = Some(parsed),
+                        Mode::Screenshot { drags, .. } => drags.push(parsed),
                         _ => bail!("--screenshot-drag needs --screenshot first"),
                     }
                 }
@@ -332,8 +352,9 @@ OPTIONS:
                        halfway through (\t is Tab, a space is Space,
                        \n is Enter, ←→↑↓ are the arrow keys);
                        --screenshot-size WxH[@SCALE] sets the size;
-                       --screenshot-drag X1,Y1:X2,Y2 drags the mouse halfway
-                       through and lets go at three quarters;
+                       --screenshot-drag X1,Y1:X2,Y2 drags a finger halfway
+                       through and lets go at three quarters (give it
+                       again for another finger at the same time);
                        --screenshot-right-click X,Y right-clicks after that,
                        and --screenshot-move X,Y then moves the pointer
   --music DIR          Music folder to scan into the library, for this run

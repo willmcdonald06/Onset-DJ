@@ -19,5 +19,9 @@ glyphon.workspace = true
 dj-analysis.workspace = true
 winit.workspace = true
 
+# How the app is started and gets its window there.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { workspace = true, features = ["android-native-activity"] }
+
 [lints]
 workspace = true

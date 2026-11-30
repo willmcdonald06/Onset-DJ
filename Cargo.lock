@@ -678,7 +678,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
- "winresource",
 ]
 
 [[package]]
@@ -704,6 +703,15 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "dj-desktop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dj-app",
+ "winresource",
 ]
 
 [[package]]

@@ -24,8 +24,8 @@ pub struct Painter {
     scale: f32,
     /// Clickable areas, topmost last.
     pub hits: Vec<Hit>,
-    /// The button being held, drawn pressed.
-    pub pressed: Option<UiAction>,
+    /// The buttons being held, drawn pressed.
+    pub pressed: Vec<UiAction>,
     /// Drawing into the popup layer, over everything else.
     popup: bool,
 }
@@ -45,7 +45,7 @@ pub enum Icon {
 }
 
 impl Painter {
-    pub fn new(scale: f32, pressed: Option<UiAction>) -> Self {
+    pub fn new(scale: f32, pressed: Vec<UiAction>) -> Self {
         Self {
             scene: Scene {
                 background: th().background,
@@ -208,7 +208,7 @@ impl Painter {
 
     /// A clickable button with a label. `on` lights it in `color`.
     pub fn button(&mut self, area: Area, label: &str, on: bool, color: Color, action: UiAction) {
-        let held = self.pressed == Some(action);
+        let held = self.pressed.contains(&action);
         let ink = self.button_body(area, on, color, held);
         let size = (area.height / self.scale * 0.36).clamp(9.0, 14.0);
         self.bold(area, label, size, ink, Align::Center);
@@ -224,7 +224,7 @@ impl Painter {
         color: Color,
         action: UiAction,
     ) {
-        let held = self.pressed == Some(action);
+        let held = self.pressed.contains(&action);
         let ink = self.button_body(area, on, color, held);
         let ink = match on || held {
             true => ink,
@@ -244,7 +244,7 @@ impl Painter {
         color: Color,
         action: UiAction,
     ) {
-        let held = self.pressed == Some(action);
+        let held = self.pressed.contains(&action);
         let ink = self.button_body(area, on, color, held);
         let size = (area.height.min(area.width) * 0.42).min(self.px(22.0));
         self.icon(area, icon, size, ink);

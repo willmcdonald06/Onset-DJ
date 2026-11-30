@@ -40,7 +40,7 @@ def linked_crates():
              "--filter-platform", target], cwd=ROOT))
         packages = {p["id"]: p for p in meta["packages"]}
         nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-        todo = [p["id"] for p in meta["packages"] if p["name"] == "dj-app"]
+        todo = [p["id"] for p in meta["packages"] if p["name"] == "dj-desktop"]
         seen = set()
         while todo:
             id = todo.pop()
