@@ -156,6 +156,24 @@ keys, shown by an outline in the selected deck's colour; clicking anywhere else,
 On the DJ-505, turning the browse knob moves the selection (and gives the browser the
 arrow keys), pressing it toggles that, and LOAD loads onto that deck.
 
+## Importing from Serato
+
+Settings → Library → **Import from Serato** brings in the cues (with their names and
+colours) and saved loops that Serato keeps in your files' tags (MP3 and FLAC), and the
+crates in a `_Serato_` folder inside a music folder or USB drive. Onset only reads: it
+never changes Serato's files or your music.
+
+- Tracks that already have hot cues here keep them, so importing again adds only what's
+  new. The library is copied first, to `library before import ….db` beside it.
+- Cues keep their slots and loops take free ones; there are eight in all. What doesn't
+  fit is counted in the message at the end.
+- Serato counts an MP3's time from a little before the music starts (about 51 ms for most
+  files). Onset corrects for that from each file's header.
+- Beatgrids come across only for tracks Onset's own analysis can't grid, and only with
+  one steady tempo: its own grids line up with each other, which sync relies on.
+- Crates from another computer are matched by file name, where only one track has it.
+- M4A and AIFF tags aren't read yet.
+
 ### Offline analysis
 
 `tools/analyze` (see its README) runs a neural beat and downbeat tracker on a desktop
@@ -194,6 +212,8 @@ Each deck has eight pads, with these modes:
 - **HOT CUE:** an empty pad stores the playhead, or the current loop if one is playing.
   A set pad jumps there while playing (keeping the beat with quantize on), or plays from
   it while held on a stopped deck, like CUE. **DELETE** then a pad clears it.
+  **Right-click** a set pad to name it, pick its colour (A is the slot's own) or delete
+  it. Names and colours show on the pads, and colours on the waveforms too.
 - **ROLL:** hold for a loop roll of 1/16 to 8 beats; the track keeps running underneath
   (shown as a faint playhead) and playback rejoins it when you let go.
 - **JUMP:** jump 1, 2, 4 or 8 beats back (top row) or forward (bottom row).

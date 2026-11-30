@@ -28,7 +28,7 @@ use rusqlite::{
 };
 
 /// Schema version, kept in SQLite's `user_version`.
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 /// Highest star rating.
 pub const MAX_RATING: u8 = 5;
 /// How long a connection waits for another's write to finish.
@@ -54,10 +54,20 @@ pub enum CueKind {
     Loop { start: f64, end: f64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StoredCue {
     pub slot: u8,
     pub kind: CueKind,
+    pub label: CueLabel,
+}
+
+/// What the user calls a hot cue, and its colour.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CueLabel {
+    /// Empty for none.
+    pub name: String,
+    /// 0xRRGGBB; `None` for the slot's own colour.
+    pub color: Option<u32>,
 }
 
 /// Tags and length read from a file when it is scanned.
@@ -189,6 +199,13 @@ impl Library {
         Ok(library)
     }
 
+    /// Copy the whole library to `path`, which mustn't exist.
+    pub fn back_up(&self, path: &Path) -> Result<(), LibraryError> {
+        self.conn
+            .execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
+        Ok(())
+    }
+
     /// A throwaway library, for tests.
     pub fn open_in_memory() -> Result<Self, LibraryError> {
         let library = Self {
@@ -289,6 +306,14 @@ impl Library {
                  CREATE INDEX plays_by_session ON plays(session);
                  CREATE INDEX plays_by_track ON plays(track_id);
                  PRAGMA user_version = 5;",
+            )?;
+        }
+        if version < 6 {
+            // Hot cues have names and colours.
+            tx.execute_batch(
+                "ALTER TABLE hot_cues ADD COLUMN name TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE hot_cues ADD COLUMN color INTEGER;
+                 PRAGMA user_version = 6;",
             )?;
         }
         tx.commit()?;
@@ -762,7 +787,8 @@ impl Library {
             return Ok(Vec::new());
         };
         let mut statement = self.conn.prepare(
-            "SELECT slot, kind, start, end FROM hot_cues WHERE track_id = ?1 ORDER BY slot",
+            "SELECT slot, kind, start, end, name, color FROM hot_cues
+             WHERE track_id = ?1 ORDER BY slot",
         )?;
         let rows = statement.query_map([track], |r| {
             let slot: u8 = r.get(0)?;
@@ -773,7 +799,11 @@ impl Library {
                 ("loop", Some(end)) => CueKind::Loop { start, end },
                 _ => CueKind::Point { seconds: start },
             };
-            Ok(StoredCue { slot, kind })
+            let label = CueLabel {
+                name: r.get(4)?,
+                color: r.get(5)?,
+            };
+            Ok(StoredCue { slot, kind, label })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -797,8 +827,17 @@ impl Library {
                 CueKind::Loop { start, end } => ("loop", start, Some(end)),
             };
             tx.execute(
-                "INSERT INTO hot_cues (track_id, slot, kind, start, end) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![track, cue.slot, kind, start, end],
+                "INSERT INTO hot_cues (track_id, slot, kind, start, end, name, color)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    track,
+                    cue.slot,
+                    kind,
+                    start,
+                    end,
+                    cue.label.name,
+                    cue.label.color
+                ],
             )?;
         }
         tx.commit()?;
@@ -919,6 +958,10 @@ mod tests {
             StoredCue {
                 slot: 0,
                 kind: CueKind::Point { seconds: 1.5 },
+                label: CueLabel {
+                    name: "Drop".into(),
+                    color: Some(0xCC0000),
+                },
             },
             StoredCue {
                 slot: 3,
@@ -926,6 +969,7 @@ mod tests {
                     start: 10.0,
                     end: 12.0,
                 },
+                label: CueLabel::default(),
             },
         ];
         library.save_hot_cues(track, &cues).unwrap();
@@ -1084,7 +1128,9 @@ mod tests {
         .unwrap();
         let library = Library { conn };
         library.migrate(Path::new(":memory:")).unwrap();
-        assert_eq!(library.hot_cues(Path::new("/m/a.mp3")).unwrap().len(), 1);
+        let cues = library.hot_cues(Path::new("/m/a.mp3")).unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].label, CueLabel::default());
         assert!(library.needs_scan(Path::new("/m/a.mp3"), 1, 1).unwrap());
     }
 
@@ -1211,10 +1257,13 @@ mod tests {
         let cue = StoredCue {
             slot: 7,
             kind: CueKind::Point { seconds: 42.0 },
+            label: CueLabel::default(),
         };
         {
             let mut library = Library::open(&path).unwrap();
-            library.save_hot_cues(Path::new("/x.mp3"), &[cue]).unwrap();
+            library
+                .save_hot_cues(Path::new("/x.mp3"), std::slice::from_ref(&cue))
+                .unwrap();
         }
         let library = Library::open(&path).unwrap();
         assert_eq!(library.hot_cues(Path::new("/x.mp3")).unwrap(), [cue]);

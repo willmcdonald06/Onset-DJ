@@ -3,6 +3,10 @@
 ## 0.2.0 (unreleased)
 
 - Windows support.
+- Hot cues have names and colours: right-click a set pad.
+- Import cues, loops and crates from Serato (Settings → Library).
+- Apple Lossless (ALAC) files.
+- Fixed: ← and → on the Music folders setting removed a folder.
 
 ## 0.1.0 (unreleased)
 

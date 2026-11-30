@@ -7,6 +7,7 @@
 #   tone-44k1-stereo.flac  2 s, 44.1 kHz, 16-bit; left 440 Hz, right 1000 Hz
 #   tone-48k-mono.mp3      2 s, 48 kHz, mono 440 Hz, 128 kbit/s
 #   tone-44k1-stereo.m4a   2 s, 44.1 kHz AAC; left 440 Hz, right 1000 Hz
+#   tone-alac.m4a          2 s, 44.1 kHz Apple Lossless; left 440 Hz, right 1000 Hz
 #   tone-96k-stereo.wav    1 s, 96 kHz, 24-bit; left 440 Hz, right 1000 Hz
 set -euo pipefail
 cd "$(dirname "$0")/../test-data"
@@ -23,5 +24,6 @@ ff=(ffmpeg -hide_banner -loglevel error -y)
 "${ff[@]}" -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -af volume=4 \
   -c:a libmp3lame -b:a 128k "${meta[@]}" tone-48k-mono.mp3
 "${ff[@]}" $(stereo 44100 2) -c:a aac -b:a 192k "${meta[@]}" tone-44k1-stereo.m4a
+"${ff[@]}" $(stereo 44100 2) -c:a alac "${meta[@]}" tone-alac.m4a
 "${ff[@]}" $(stereo 96000 1) -c:a pcm_s24le tone-96k-stereo.wav
 ls -l

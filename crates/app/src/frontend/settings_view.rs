@@ -104,12 +104,13 @@ pub enum SettingRow {
     AnalyseKey,
     AnalyseStems,
     MusicFolders,
+    ImportSerato,
     Midi,
     About,
 }
 
 impl SettingRow {
-    pub const ALL: [SettingRow; 18] = [
+    pub const ALL: [SettingRow; 19] = [
         SettingRow::Device,
         SettingRow::Buffer,
         SettingRow::Output,
@@ -122,6 +123,7 @@ impl SettingRow {
         SettingRow::Waveform,
         SettingRow::KeyNotation,
         SettingRow::MusicFolders,
+        SettingRow::ImportSerato,
         SettingRow::AnalyseAuto,
         SettingRow::AnalyseGrid,
         SettingRow::AnalyseKey,
@@ -148,6 +150,7 @@ impl SettingRow {
             SettingRow::AnalyseKey => "Key",
             SettingRow::AnalyseStems => "Stems",
             SettingRow::MusicFolders => "Music folders",
+            SettingRow::ImportSerato => "Import from Serato",
             SettingRow::Midi => "MIDI controller",
             SettingRow::About => crate::brand::NAME,
         }
@@ -166,6 +169,7 @@ impl SettingRow {
             | SettingRow::Waveform
             | SettingRow::Theme => SettingsTab::Display,
             SettingRow::MusicFolders
+            | SettingRow::ImportSerato
             | SettingRow::AnalyseAuto
             | SettingRow::AnalyseGrid
             | SettingRow::AnalyseKey
@@ -185,6 +189,14 @@ impl SettingRow {
                 | SettingRow::AnalyseGrid
                 | SettingRow::AnalyseKey
                 | SettingRow::AnalyseStems
+        )
+    }
+
+    /// Does something, rather than having a value to change.
+    pub fn is_button(self) -> bool {
+        matches!(
+            self,
+            SettingRow::Midi | SettingRow::MusicFolders | SettingRow::ImportSerato
         )
     }
 
@@ -456,9 +468,10 @@ impl Painter {
             self.switch(control, row.on, step(1));
         } else if id == SettingRow::About {
             self.bold(control, &row.value, 11.0, th().text, Align::Right);
-        } else if let SettingRow::Midi | SettingRow::MusicFolders = id {
+        } else if id.is_button() {
             let (label, color) = match id {
                 SettingRow::Midi => ("MIDI LEARN", th().warning),
+                SettingRow::ImportSerato => ("IMPORT", th().text),
                 _ => ("REMOVE LAST", th().text),
             };
             let (learn, value) = control.split_right(self.px(96.0), self.px(6.0));

@@ -165,7 +165,7 @@ impl Painter {
         self.px(lines + 2.0 * PAD)
     }
 
-    fn menu_box(&mut self, area: Area) {
+    pub fn menu_box(&mut self, area: Area) {
         let shadow = self.px(4.0);
         self.push(
             Rect::new(
@@ -246,7 +246,7 @@ impl Painter {
 }
 
 /// Where a menu opened at `at` goes so that all of it is on screen.
-fn keep_on_screen(at: (f32, f32), width: f32, height: f32, layout: &Layout) -> (f32, f32) {
+pub fn keep_on_screen(at: (f32, f32), width: f32, height: f32, layout: &Layout) -> (f32, f32) {
     let x = at.0.min(layout.width - width).max(0.0);
     let y = match at.1 + height <= layout.height {
         true => at.1,

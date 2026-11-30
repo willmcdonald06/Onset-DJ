@@ -6,6 +6,8 @@
 
 use std::f32::consts::PI;
 
+use dj_engine::{DECKS, HOT_CUES};
+use dj_library::CueLabel;
 use dj_ui::{Align, Color, Rect, Scene, Shape, Text};
 
 use super::layout::Area;
@@ -16,6 +18,8 @@ use super::{Control, Drag, Hit, Slider, UiAction};
 const KNOB_SWEEP: f32 = 1.5 * PI;
 
 pub struct Painter {
+    /// Each deck's hot cue names and colours.
+    pub cue_labels: [[CueLabel; HOT_CUES]; DECKS],
     pub scene: Scene,
     scale: f32,
     /// Clickable areas, topmost last.
@@ -51,6 +55,7 @@ impl Painter {
             hits: Vec::new(),
             pressed,
             popup: false,
+            cue_labels: Default::default(),
         }
     }
 

@@ -1,0 +1,13 @@
+[package]
+name = "dj-import"
+description = "Reads cues, loops, beatgrids and crates from other DJ software. Never writes to it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

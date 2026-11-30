@@ -87,6 +87,18 @@ fn mp3_48k_mono_is_duplicated_to_both_channels() {
 }
 
 #[test]
+fn alac_decodes_to_the_same_length_as_flac() {
+    let (alac, _) = decode("tone-alac.m4a");
+    let (flac, _) = decode("tone-44k1-stereo.flac");
+    assert_close(
+        alac.len_frames() as f64,
+        flac.len_frames() as f64,
+        1.0,
+        "length",
+    );
+}
+
+#[test]
 fn aac_m4a_decodes() {
     let (track, _info) = decode("tone-44k1-stereo.m4a");
     // AAC in MP4 isn't gapless in symphonia: allow the priming frames.

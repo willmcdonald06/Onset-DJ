@@ -6,6 +6,7 @@
 
 mod browser_view;
 mod chrome;
+mod cue_view;
 mod deck_view;
 mod layout;
 mod menu_view;
@@ -28,7 +29,7 @@ use dj_engine::{
     FxControl, HOT_CUES, HotCue, MasterControl, OutputMode, SAMPLER_SLOTS, STEM_COUNT,
     SamplerControl, Stem, TempoRange, Transport,
 };
-use dj_library::{AnalysisSource, CollectionKind, CueKind, Library, StoredCue};
+use dj_library::{AnalysisSource, CollectionKind, CueKind, CueLabel, Library, StoredCue};
 use dj_ui::WaveformStyle;
 
 use crate::brand;
@@ -45,6 +46,7 @@ use std::sync::mpsc;
 
 use browser_view::BrowserView;
 use chrome::TopBar;
+use cue_view::CueEditor;
 use deck_view::{DeckView, KeyDisplay};
 use layout::{Area, Layout};
 use menu_view::{ContextMenu, Entry, MenuItem, MenuView};
@@ -140,6 +142,8 @@ struct DeckInfo {
     stored_key: Option<MusicalKey>,
     /// Hot cues as last saved (or restored), to spot changes worth saving.
     saved_cues: [HotCue; HOT_CUES],
+    /// Their names and colours.
+    cue_labels: [CueLabel; HOT_CUES],
     /// The engine has the restored cues; until then its (empty) cues aren't saved.
     cues_restored: bool,
     pads: PadState,
@@ -276,6 +280,8 @@ pub struct Frontend {
     last_row_click: Option<(usize, Instant)>,
     /// A crate or playlist whose name is being typed: its id and the text so far.
     naming: Option<(i64, String)>,
+    /// The hot cue whose name and colour are being edited.
+    cue_editor: Option<CueEditor>,
     /// The browser's right-click menu, while open.
     menu: Option<ContextMenu>,
     /// DELETE was pressed once on the crate or playlist being viewed.
@@ -364,6 +370,7 @@ impl Frontend {
             meters: [0.0; DECKS + 1],
             last_row_click: None,
             naming: None,
+            cue_editor: None,
             menu: None,
             delete_armed: false,
             pointer: (0.0, 0.0),
@@ -590,6 +597,20 @@ impl Frontend {
     fn secondary_down(&mut self, x: f32, y: f32) {
         self.menu = None;
         if self.settings_open.is_some() || self.learning.is_some() || self.show_help {
+            return;
+        }
+        self.finish_cue_editor();
+        let pad = self
+            .hits
+            .iter()
+            .find_map(|h| match (h.area.contains(x, y), h.control) {
+                (true, Control::Pad(deck, pad)) => Some((deck, pad)),
+                _ => None,
+            });
+        if let Some((deck, slot)) = pad {
+            if self.decks[deck.index()].pads.mode == PadMode::HotCue {
+                self.edit_cue(deck, slot, (x, y));
+            }
             return;
         }
         let row = self
@@ -886,6 +907,8 @@ impl Frontend {
             Control::BrowserList
             | Control::BrowserArea
             | Control::Pad(..)
+            | Control::CueColor(_)
+            | Control::CueDelete
             | Control::Menu(_)
             | Control::MenuBackground => {}
             Control::BrowserSort(column) => self.browser.sort_by(column),
@@ -1283,10 +1306,11 @@ impl Frontend {
         deck: DeckId,
         id: dj_engine::TrackId,
         path: &std::path::Path,
-    ) -> [HotCue; HOT_CUES] {
+    ) -> ([HotCue; HOT_CUES], [CueLabel; HOT_CUES]) {
         let mut cues = [HotCue::Empty; HOT_CUES];
+        let mut labels: [CueLabel; HOT_CUES] = Default::default();
         let Some(library) = &self.library else {
-            return cues;
+            return (cues, labels);
         };
         let rate = self.engine.snapshot().sample_rate as f64;
         match library.hot_cues(path) {
@@ -1296,6 +1320,7 @@ impl Frontend {
                     if slot >= HOT_CUES {
                         continue;
                     }
+                    labels[slot] = cue.label;
                     cues[slot] = match cue.kind {
                         CueKind::Point { seconds } => HotCue::Point(seconds * rate),
                         CueKind::Loop { start, end } => {
@@ -1321,7 +1346,7 @@ impl Frontend {
                 ));
             }
         }
-        cues
+        (cues, labels)
     }
 
     /// Change a deck's beatgrid by hand, apply it at once and keep it in the library
@@ -1366,7 +1391,7 @@ impl Frontend {
         for deck in DeckId::ALL {
             let snapshot = state.deck(deck);
             let info = &mut self.decks[deck.index()];
-            let (Some(track), Some(path)) = (&info.track, &info.path) else {
+            let (Some(track), Some(_)) = (&info.track, &info.path) else {
                 continue;
             };
             if snapshot.track != Some(track.id) {
@@ -1380,32 +1405,157 @@ impl Frontend {
                 continue;
             }
             info.saved_cues = snapshot.hot_cues;
-            let stored: Vec<StoredCue> = snapshot
-                .hot_cues
-                .iter()
-                .enumerate()
-                .filter_map(|(slot, cue)| {
-                    let kind = match cue {
-                        HotCue::Empty => return None,
-                        HotCue::Point(frame) => CueKind::Point {
-                            seconds: frame / rate,
-                        },
-                        HotCue::Loop(region) => CueKind::Loop {
-                            start: region.start / rate,
-                            end: region.end / rate,
-                        },
-                    };
-                    Some(StoredCue {
-                        slot: slot as u8,
-                        kind,
-                    })
-                })
-                .collect();
-            if let Some(library) = &mut self.library {
-                if let Err(err) = library.save_hot_cues(path, &stored) {
-                    tracing::error!("saving hot cues: {err}");
+            // A cleared cue takes its name and colour with it.
+            for (label, cue) in info.cue_labels.iter_mut().zip(&snapshot.hot_cues) {
+                if !cue.is_set() {
+                    *label = CueLabel::default();
                 }
             }
+            self.save_cues(deck, rate);
+        }
+    }
+
+    /// After an import: decks whose track had no cues get the ones it now has.
+    fn show_imported_cues(&mut self) {
+        for deck in DeckId::ALL {
+            let info = &self.decks[deck.index()];
+            let (Some(track), Some(path)) = (&info.track, info.path.clone()) else {
+                continue;
+            };
+            if info.saved_cues.iter().any(HotCue::is_set) {
+                continue;
+            }
+            let (cues, labels) = self.restore_cues(deck, track.id, &path);
+            let info = &mut self.decks[deck.index()];
+            info.cues_restored = cues.iter().all(|c| !c.is_set());
+            info.saved_cues = cues;
+            info.cue_labels = labels;
+        }
+    }
+
+    fn import_serato(&mut self) {
+        match &self.worker {
+            Some(worker) => {
+                worker.import_serato();
+                self.notify("Importing from Serato…".to_string());
+            }
+            None => self.notify("The library isn't open, so nothing can be imported.".into()),
+        }
+    }
+
+    /// Write a deck's hot cues to the library.
+    fn save_cues(&mut self, deck: DeckId, rate: f64) {
+        let info = &self.decks[deck.index()];
+        let (Some(path), Some(library)) = (&info.path, &mut self.library) else {
+            return;
+        };
+        let stored: Vec<StoredCue> = info
+            .saved_cues
+            .iter()
+            .zip(&info.cue_labels)
+            .enumerate()
+            .filter_map(|(slot, (cue, label))| {
+                let kind = match cue {
+                    HotCue::Empty => return None,
+                    HotCue::Point(frame) => CueKind::Point {
+                        seconds: frame / rate,
+                    },
+                    HotCue::Loop(region) => CueKind::Loop {
+                        start: region.start / rate,
+                        end: region.end / rate,
+                    },
+                };
+                Some(StoredCue {
+                    slot: slot as u8,
+                    kind,
+                    label: label.clone(),
+                })
+            })
+            .collect();
+        if let Err(err) = library.save_hot_cues(path, &stored) {
+            tracing::error!("saving hot cues: {err}");
+        }
+    }
+
+    /// Open the name and colour editor for a hot cue that is set.
+    fn edit_cue(&mut self, deck: DeckId, slot: usize, at: (f32, f32)) {
+        let info = &self.decks[deck.index()];
+        if info.saved_cues[slot].is_set() {
+            self.cue_editor = Some(CueEditor {
+                deck,
+                slot,
+                at,
+                name: info.cue_labels[slot].name.clone(),
+            });
+        }
+    }
+
+    /// Close the cue editor, keeping the name typed.
+    fn finish_cue_editor(&mut self) {
+        if let Some(editor) = self.cue_editor.take() {
+            let color = self.decks[editor.deck.index()].cue_labels[editor.slot].color;
+            self.set_cue_label(
+                editor.deck,
+                editor.slot,
+                CueLabel {
+                    name: editor.name.trim().to_string(),
+                    color,
+                },
+            );
+        }
+    }
+
+    fn set_cue_label(&mut self, deck: DeckId, slot: usize, label: CueLabel) {
+        let info = &mut self.decks[deck.index()];
+        // It may have been deleted (from the controller) while being edited.
+        if info.cue_labels[slot] == label || !info.saved_cues[slot].is_set() {
+            return;
+        }
+        info.cue_labels[slot] = label;
+        let rate = self.engine.snapshot().sample_rate as f64;
+        self.save_cues(deck, rate);
+    }
+
+    /// A press while the cue editor is open. One outside it closes it.
+    fn cue_editor_click(&mut self, x: f32, y: f32) {
+        let Some((deck, slot)) = self.cue_editor.as_ref().map(|e| (e.deck, e.slot)) else {
+            return;
+        };
+        let control = self
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.area.contains(x, y))
+            .map(|h| h.control);
+        match control {
+            Some(Control::CueColor(choice)) => {
+                let label = CueLabel {
+                    name: self.decks[deck.index()].cue_labels[slot].name.clone(),
+                    color: choice.map(|i| cue_view::CUE_COLORS[i]),
+                };
+                self.set_cue_label(deck, slot, label);
+            }
+            Some(Control::CueDelete) => {
+                self.cue_editor = None;
+                self.send(Command::deck(deck, DeckAction::HotCueClear(slot)));
+            }
+            Some(Control::MenuBackground) => {}
+            _ => self.finish_cue_editor(),
+        }
+    }
+
+    /// Keys while the cue editor is open: it takes them all, so typing a name never
+    /// works the decks.
+    fn cue_editor_key(&mut self, key: Key) {
+        match key {
+            Key::Enter | Key::Tab => self.finish_cue_editor(),
+            Key::Escape => self.cue_editor = None,
+            Key::Backspace => {
+                if let Some(editor) = &mut self.cue_editor {
+                    editor.name.pop();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1489,6 +1639,8 @@ impl Frontend {
                     self.settings_open = Some(tab.first_row());
                 }
             }
+            // A button isn't pressed by stepping past it.
+            Key::Left | Key::Right if row.is_button() => {}
             Key::Left => self.step_setting(row, -1),
             Key::Right | Key::Enter | Key::Space => self.step_setting(row, 1),
             _ => {}
@@ -1554,6 +1706,7 @@ impl Frontend {
             }
             SettingRow::Midi => self.start_learning(),
             SettingRow::MusicFolders => self.remove_last_music_folder(),
+            SettingRow::ImportSerato => self.import_serato(),
             SettingRow::About => {}
             SettingRow::Quantize => {
                 let on = !s.quantize;
@@ -1835,6 +1988,11 @@ impl Frontend {
                         };
                         (value, detail)
                     }
+                    SettingRow::ImportSerato => (
+                        "Cues, loops, crates".to_string(),
+                        "From your files' tags and _Serato_ folder. What you set here is kept"
+                            .to_string(),
+                    ),
                     SettingRow::About => (
                         format!("Version {}", brand::VERSION),
                         brand::COPYRIGHT.to_string(),
@@ -2147,6 +2305,7 @@ impl Frontend {
     fn poll_library(&mut self) {
         let mut notices = Vec::new();
         let mut stems_ready = Vec::new();
+        let mut imported = false;
         if let Some(worker) = &self.worker {
             while let Some(event) = worker.try_event() {
                 match event {
@@ -2154,12 +2313,19 @@ impl Frontend {
                     WorkerEvent::Sources(sources) => self.browser.sources = sources,
                     WorkerEvent::Status(status) => self.browser.status = status,
                     WorkerEvent::Problem(problem) => notices.push(problem),
+                    WorkerEvent::Imported(summary) => {
+                        notices.push(summary);
+                        imported = true;
+                    }
                     WorkerEvent::StemsReady(path) => stems_ready.push(path),
                 }
             }
         }
         for problem in notices {
             self.notify(problem);
+        }
+        if imported {
+            self.show_imported_cues();
         }
         for path in stems_ready {
             // A deck holding the track now can use them once it is loaded again.
@@ -2265,6 +2431,10 @@ impl Frontend {
 
     /// Typed text goes to the name being edited or the search box.
     fn type_text(&mut self, text: &str) {
+        if let Some(editor) = &mut self.cue_editor {
+            editor.type_text(text);
+            return;
+        }
         if let Some((_, name)) = &mut self.naming {
             name.push_str(text);
         } else if self.browser.search_focused {
@@ -2798,7 +2968,10 @@ impl Frontend {
                     deck, info, path, ..
                 } => {
                     let path = dj_platform::canonical(path);
-                    let cues = self.restore_cues(deck, info.id, &path);
+                    if self.cue_editor.as_ref().is_some_and(|e| e.deck == deck) {
+                        self.cue_editor = None;
+                    }
+                    let (cues, cue_labels) = self.restore_cues(deck, info.id, &path);
                     let pads = self.decks[deck.index()].pads;
                     let loop_beats = self.decks[deck.index()].loop_beats;
                     self.decks[deck.index()] = DeckInfo {
@@ -2808,6 +2981,7 @@ impl Frontend {
                         path: Some(path),
                         stored_key: None,
                         saved_cues: cues,
+                        cue_labels,
                         cues_restored: cues.iter().all(|c| !c.is_set()),
                         pads,
                         loop_beats,
@@ -2938,6 +3112,7 @@ impl Delegate for Frontend {
             Input::FileDropped(path) if path.is_dir() => self.add_music_folder(path),
             Input::FileDropped(path) => self.load(path),
             Input::PointerDown { x, y } if self.menu.is_some() => self.menu_click(x, y),
+            Input::PointerDown { x, y } if self.cue_editor.is_some() => self.cue_editor_click(x, y),
             Input::PointerDown { x, y } => self.pointer_down(x, y),
             Input::SecondaryDown { x, y } => self.secondary_down(x, y),
             Input::PointerMove { x, y } => self.pointer_move(x, y),
@@ -2947,6 +3122,7 @@ impl Delegate for Frontend {
             Input::Text(text) => self.type_text(&text),
             Input::PointerUp { .. } => self.pointer_up(),
             Input::Scroll { x, y, lines } => self.scroll(x, y, lines),
+            Input::KeyDown { key, .. } if self.cue_editor.is_some() => self.cue_editor_key(key),
             Input::KeyDown { repeat: false, .. } if self.show_help => self.show_help = false,
             Input::KeyDown { key, .. } if self.settings_open.is_some() => self.settings_key(key),
             Input::KeyDown {
@@ -3102,6 +3278,7 @@ impl Delegate for Frontend {
             self.selected = DeckId::A;
         }
         let mut painter = Painter::new(size.scale, self.pressed_action());
+        painter.cue_labels = std::array::from_fn(|d| self.decks[d].cue_labels.clone());
         let style = self.settings.waveform;
 
         // Shared scale for both scrolling waveforms: frames per physical pixel at 1:1.
@@ -3328,6 +3505,9 @@ impl Delegate for Frontend {
                 }
                 None => self.menu = None,
             }
+        }
+        if let Some(editor) = &self.cue_editor {
+            painter.cue_editor(&layout, editor);
         }
         if self.show_help {
             painter.help(&layout);
@@ -3799,6 +3979,10 @@ enum Control {
     /// A deck's pad, whatever its mode shows (under the pad's own button), so MIDI
     /// learn can bind the pad rather than what it does in this mode.
     Pad(DeckId, usize),
+    /// A colour in the cue editor (`None`: the slot's own).
+    CueColor(Option<usize>),
+    /// Delete the cue in the cue editor.
+    CueDelete,
     /// A line of the right-click menu.
     Menu(MenuItem),
     /// The right-click menu between its lines.

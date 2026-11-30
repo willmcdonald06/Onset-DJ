@@ -66,6 +66,8 @@ pub enum WorkerEvent {
     /// Something went wrong that the user should hear about once (no analyzer for
     /// stems, a failed separation).
     Problem(String),
+    /// An import finished: what it did.
+    Imported(String),
     /// A track's stems file was written.
     StemsReady(PathBuf),
 }
@@ -80,6 +82,7 @@ enum Request {
     Settings(AnalysisSettings),
     /// Scan these folders from now on.
     Folders(Vec<PathBuf>),
+    ImportSerato,
 }
 
 pub struct LibraryWorker {
@@ -130,6 +133,7 @@ impl LibraryWorker {
                     queued_total: 0,
                     stems,
                     stems_swept: false,
+                    database,
                 }
                 .run();
             })?;
@@ -155,6 +159,11 @@ impl LibraryWorker {
     /// unless `force`.
     pub fn analyse(&self, paths: Vec<PathBuf>, force: bool) {
         let _ = self.requests.send(Request::Analyse { paths, force });
+    }
+
+    /// Bring in Serato's cues, loops and crates.
+    pub fn import_serato(&self) {
+        let _ = self.requests.send(Request::ImportSerato);
     }
 
     /// Scan these folders from now on. Tracks in folders left out leave the library's
@@ -200,6 +209,8 @@ struct Worker {
     /// Whether every track missing stems has been handed to the stems worker (with
     /// automatic analysis and stems on).
     stems_swept: bool,
+    /// Where the library is, to back it up beside it.
+    database: PathBuf,
 }
 
 fn canonical(folders: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -287,6 +298,7 @@ impl Worker {
                     self.stems.set_analyzer(settings.analyzer.clone());
                     self.settings = settings;
                 }
+                Ok(Request::ImportSerato) => self.import_serato(),
                 Ok(Request::Folders(folders)) => {
                     let folders = canonical(folders);
                     for gone in self.folders.iter().filter(|f| !folders.contains(f)) {
@@ -303,6 +315,42 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+        }
+    }
+
+    fn import_serato(&mut self) {
+        // Pick up files added since the last scan.
+        self.scan_all();
+        let now = unix_now();
+        let backup = self
+            .database
+            .with_file_name(format!("library before import {now}.db"));
+        if let Err(err) = self.library.back_up(&backup) {
+            self.send(WorkerEvent::Problem(format!(
+                "Nothing imported: couldn't back up the library first ({err})"
+            )));
+            return;
+        }
+        let folders: Vec<PathBuf> = self.sources().into_iter().map(|s| s.path).collect();
+        let (stop, outbox) = (Arc::clone(&self.stop), self.outbox.clone());
+        let result = crate::import::serato(&mut self.library, &folders, now, |done, total| {
+            if done % 50 == 0 {
+                let status = format!("Importing from Serato: {done} of {total}");
+                let _ = outbox.send(WorkerEvent::Status(status));
+            }
+            !stop.load(Ordering::Relaxed)
+        });
+        self.send(WorkerEvent::Status(String::new()));
+        self.send(WorkerEvent::Changed);
+        match result {
+            Ok(summary) => {
+                tracing::info!("{summary} (library backed up to {})", backup.display());
+                self.send(WorkerEvent::Imported(summary.to_string()));
+            }
+            Err(err) => self.send(WorkerEvent::Problem(format!(
+                "The import stopped part way: {err}. The library from before is {}",
+                backup.display()
+            ))),
         }
     }
 
@@ -923,11 +971,11 @@ mod tests {
         }
         let mut found = Vec::new();
         collect_audio(&dir, &mut found);
-        let names: Vec<String> = found
+        let names: Vec<&Path> = found
             .iter()
-            .map(|p| p.strip_prefix(&dir).unwrap().display().to_string())
+            .map(|p| p.strip_prefix(&dir).unwrap())
             .collect();
-        assert_eq!(names, ["a.mp3", "sub/b.FLAC"]);
+        assert_eq!(names, [Path::new("a.mp3"), Path::new("sub/b.FLAC")]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

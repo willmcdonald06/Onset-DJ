@@ -193,7 +193,7 @@ impl Painter {
                 continue;
             };
             let x = x_of(at);
-            let color = th().hot_cues[slot];
+            let color = self.cue_color(deck, slot);
             self.overlay(Rect::new(
                 x - self.px(1.0),
                 area.y,
@@ -407,7 +407,7 @@ impl Painter {
         for (slot, cue) in d.hot_cues.iter().enumerate() {
             if let Some(frame) = cue.position() {
                 let x = at(frame as u64);
-                let color = th().hot_cues[slot];
+                let color = self.cue_color(deck, slot);
                 self.overlay(Rect::new(
                     x - self.px(1.0),
                     area.y,
@@ -596,7 +596,7 @@ impl Painter {
                 continue;
             };
             let y = y_of(at);
-            let color = th().hot_cues[slot];
+            let color = self.cue_color(deck, slot);
             let rect = across(self, y, self.px(2.0), color);
             self.overlay(rect);
             let flag = Area::new(area.x, y - self.px(15.0), self.px(16.0), self.px(15.0));

@@ -740,13 +740,21 @@ impl Painter {
                         HotCue::Empty | HotCue::Point(_) => format!("{}", i + 1),
                         HotCue::Loop(_) => format!("{} LOOP", i + 1),
                     };
-                    self.tinted_button(
-                        pad,
-                        &label,
-                        cue.is_set(),
-                        th().hot_cues[i],
-                        UiAction::HotCue(deck, i),
-                    );
+                    let color = self.cue_color(deck, i);
+                    let name = self.cue_labels[deck.index()][i].name.clone();
+                    let named = cue.is_set() && !name.is_empty();
+                    let number = match named {
+                        true => "",
+                        false => label.as_str(),
+                    };
+                    self.tinted_button(pad, number, cue.is_set(), color, UiAction::HotCue(deck, i));
+                    if named {
+                        // The number small at the top, the name under it.
+                        let inner = pad.inset(self.px(4.0));
+                        let (top, rest) = inner.split_top(inner.height * 0.4, 0.0);
+                        self.bold(top, &label, 9.0, ink_on(color), Align::Left);
+                        self.bold(rest, name, 9.5, ink_on(color), Align::Left);
+                    }
                 }
                 PadMode::Roll => {
                     let (label, beats) = ROLL_PADS[i];

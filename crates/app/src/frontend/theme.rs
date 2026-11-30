@@ -836,6 +836,15 @@ pub fn darker(color: Color, factor: f32) -> Color {
     )
 }
 
+/// An sRGB byte as the linear value [`Color`] holds.
+pub fn srgb_to_linear(byte: u8) -> f32 {
+    let c = byte as f32 / 255.0;
+    match c <= 0.04045 {
+        true => c / 12.92,
+        false => ((c + 0.055) / 1.055).powf(2.4),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -13,6 +13,7 @@ mod brand;
 mod browser;
 mod cli;
 mod frontend;
+mod import;
 mod library_worker;
 mod recorder;
 mod settings;

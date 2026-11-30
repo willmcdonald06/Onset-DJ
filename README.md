@@ -15,7 +15,8 @@ Free, open-source DJ software for Linux and macOS, with two or four decks.
 - **Any MIDI controller** through MIDI learn, with a built-in Roland DJ-505 mapping.
 - **Recording** to 24-bit WAV, with a tracklist and CUE sheet.
 - **Themes:** a dozen built in, or write your own.
-- Plays FLAC, MP3, AAC/M4A, WAV, AIFF and Ogg Vorbis.
+- **Coming from Serato?** Import your cues, loops and crates.
+- Plays FLAC, MP3, AAC, Apple Lossless, WAV, AIFF and Ogg Vorbis.
 
 ![The four-deck layout](docs/four-decks.webp)
 

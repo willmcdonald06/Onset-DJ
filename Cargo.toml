@@ -22,6 +22,7 @@ dj-ui = { path = "crates/ui" }
 dj-loader = { path = "crates/loader" }
 dj-stretch = { path = "crates/stretch" }
 dj-platform = { path = "crates/platform" }
+dj-import = { path = "crates/import" }
 
 # External
 anyhow = "1"
@@ -33,7 +34,7 @@ pollster = "1"
 rtrb = "0.4"
 rubato = "5"
 realfft = "3.5"
-symphonia = { version = "0.6", default-features = false, features = ["opt-simd", "all-meta", "flac", "mp3", "aac", "isomp4", "pcm", "wav", "aiff", "ogg", "vorbis"] }
+symphonia = { version = "0.6", default-features = false, features = ["opt-simd", "all-meta", "flac", "mp3", "aac", "alac", "isomp4", "pcm", "wav", "aiff", "ogg", "vorbis"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

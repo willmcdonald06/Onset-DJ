@@ -196,6 +196,7 @@ SQLite, which is also included, is in the public domain.
 | symphonia-bundle-flac 0.6.1 | MPL-2.0 | https://github.com/pdeljanov/Symphonia |
 | symphonia-bundle-mp3 0.6.1 | MPL-2.0 | https://github.com/pdeljanov/Symphonia |
 | symphonia-codec-aac 0.6.1 | MPL-2.0 | https://github.com/pdeljanov/Symphonia |
+| symphonia-codec-alac 0.6.1 | MPL-2.0 | https://github.com/pdeljanov/Symphonia |
 | symphonia-codec-pcm 0.6.1 | MPL-2.0 | https://github.com/pdeljanov/Symphonia |
 | symphonia-codec-vorbis 0.6.1 | MPL-2.0 | https://github.com/pdeljanov/Symphonia |
 | symphonia-common 0.6.1 | MPL-2.0 | https://github.com/pdeljanov/Symphonia |
@@ -1714,7 +1715,7 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 ~~~~
 
-### audio_thread_priority 0.35.1, symphonia 0.6.1, symphonia-bundle-flac 0.6.1, symphonia-bundle-mp3 0.6.1, symphonia-codec-aac 0.6.1, symphonia-codec-pcm 0.6.1, symphonia-codec-vorbis 0.6.1, symphonia-common 0.6.1, symphonia-core 0.6.1, symphonia-format-isomp4 0.6.1, symphonia-format-ogg 0.6.1, symphonia-format-riff 0.6.1, symphonia-metadata 0.6.1
+### audio_thread_priority 0.35.1, symphonia 0.6.1, symphonia-bundle-flac 0.6.1, symphonia-bundle-mp3 0.6.1, symphonia-codec-aac 0.6.1, symphonia-codec-alac 0.6.1, symphonia-codec-pcm 0.6.1, symphonia-codec-vorbis 0.6.1, symphonia-common 0.6.1, symphonia-core 0.6.1, symphonia-format-isomp4 0.6.1, symphonia-format-ogg 0.6.1, symphonia-format-riff 0.6.1, symphonia-metadata 0.6.1
 
 ~~~~text
 Mozilla Public License Version 2.0

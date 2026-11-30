@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 dj-platform.workspace = true
+dj-import.workspace = true
 dj-engine.workspace = true
 dj-audio-io.workspace = true
 dj-control.workspace = true

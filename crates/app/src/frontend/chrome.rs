@@ -65,15 +65,6 @@ pub struct TopBar<'a> {
     pub recording: Option<f64>,
 }
 
-/// An sRGB byte as the linear value [`Color`] holds.
-fn srgb_to_linear(byte: u8) -> f32 {
-    let c = byte as f32 / 255.0;
-    match c <= 0.04045 {
-        true => c / 12.92,
-        false => ((c + 0.055) / 1.055).powf(2.4),
-    }
-}
-
 impl Painter {
     pub fn top_bar(&mut self, area: Area, v: TopBar<'_>) {
         self.push(
