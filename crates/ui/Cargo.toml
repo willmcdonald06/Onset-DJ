@@ -19,6 +19,10 @@ glyphon.workspace = true
 dj-analysis.workspace = true
 winit.workspace = true
 
+# Where dragged files are (xdnd.rs). winit uses it too.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
+x11-dl.workspace = true
+
 # How the app is started and gets its window there.
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { workspace = true, features = ["android-native-activity"] }

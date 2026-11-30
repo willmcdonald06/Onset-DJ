@@ -797,6 +797,7 @@ dependencies = [
  "tracing",
  "wgpu",
  "winit",
+ "x11-dl",
 ]
 
 [[package]]

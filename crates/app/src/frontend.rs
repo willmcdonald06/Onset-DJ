@@ -8,6 +8,7 @@ mod browser_view;
 mod chrome;
 mod cue_view;
 mod deck_view;
+mod drop_view;
 mod grabs;
 mod layout;
 mod menu_view;
@@ -53,6 +54,7 @@ use browser_view::BrowserView;
 use chrome::TopBar;
 use cue_view::CueEditor;
 use deck_view::{DeckView, KeyDisplay};
+use drop_view::{DropDeck, FileDrop, FileHover};
 use grabs::{Grab, Grabs, RollAfter};
 use layout::{Area, Layout};
 use menu_view::{ContextMenu, Entry, MenuItem, MenuView};
@@ -315,6 +317,8 @@ pub struct Frontend {
     learning: Option<Learning>,
     /// The deck panels and waveform lanes, where a dragged track can be dropped.
     drop_zones: [[Area; 2]; DECKS],
+    /// Files being dragged over the window.
+    file_hover: Option<FileHover>,
     last_frame: Instant,
     /// The theme file in use (if not a built-in theme) and when it was last changed,
     /// to reload it when it's saved.
@@ -415,6 +419,7 @@ impl Frontend {
             midi: None,
             learning: None,
             drop_zones: [[Area::new(0.0, 0.0, 0.0, 0.0); 2]; DECKS],
+            file_hover: None,
             last_frame: Instant::now(),
             theme_file: None,
             theme_problem: None,
@@ -1775,8 +1780,47 @@ impl Frontend {
         }
     }
 
-    fn load(&mut self, path: PathBuf) {
-        self.load_to(self.selected, path);
+    /// The deck files at `at` would be dropped on: the one there, or the selected one
+    /// where the system doesn't say where they are.
+    fn file_drop_deck(&self, at: Option<(f32, f32)>) -> Option<DeckId> {
+        match at {
+            Some((x, y)) => self.deck_under(x, y),
+            None => Some(self.selected),
+        }
+    }
+
+    fn drop_files(&mut self, paths: &[PathBuf], at: Option<(f32, f32)>) {
+        self.file_hover = None;
+        let files = FileDrop::new(paths);
+        for folder in files.folders {
+            self.add_music_folder(folder);
+        }
+        let Some(track) = files.track else {
+            return;
+        };
+        match self.file_drop_deck(at) {
+            Some(deck) => {
+                let name = file_name(&track);
+                let loads = !self.engine.snapshot().deck(deck).transport.is_moving();
+                self.load_to(deck, track);
+                if loads && files.more > 0 {
+                    self.notify(format!(
+                        "Loading {name} onto deck {deck:?}. A deck takes one track, so the \
+                         other files weren't loaded."
+                    ));
+                }
+            }
+            None => self.notify("Drop a track on a deck to load it.".to_string()),
+        }
+    }
+
+    /// `deck` as somewhere to drop a track.
+    fn drop_zone(&self, deck: DeckId, state: &EngineSnapshot) -> DropDeck {
+        DropDeck {
+            deck,
+            zones: self.drop_zones[deck.index()],
+            busy: state.deck(deck).transport.is_moving(),
+        }
     }
 
     fn load_selected(&mut self, deck: DeckId) {
@@ -3429,8 +3473,9 @@ impl Delegate for Frontend {
 
     fn on_input(&mut self, input: Input) -> Flow {
         match input {
-            Input::FileDropped(path) if path.is_dir() => self.add_music_folder(path),
-            Input::FileDropped(path) => self.load(path),
+            Input::FileHover { paths, at } => self.file_hover = Some(FileHover { paths, at }),
+            Input::FileHoverEnd => self.file_hover = None,
+            Input::FilesDropped { paths, at } => self.drop_files(&paths, at),
             Input::PointerDown { x, y, .. } if self.menu.is_some() => self.menu_click(x, y),
             Input::PointerDown { x, y, .. } if self.cue_editor.is_some() => {
                 self.cue_editor_click(x, y)
@@ -3786,10 +3831,7 @@ impl Delegate for Frontend {
             decks: shown,
             notation: self.settings.key_notation,
             drag: drag.as_ref().map(|(title, at)| (title.as_str(), *at)),
-            drop_deck: drop_deck.map(|deck| {
-                let busy = state.deck(deck).transport.is_moving();
-                (deck, self.drop_zones[deck.index()], busy)
-            }),
+            drop_deck: drop_deck.map(|deck| self.drop_zone(deck, &state)),
             naming: self.naming.as_ref().map(|(id, text)| (*id, text.as_str())),
             delete_armed: self.delete_armed,
         });
@@ -3845,6 +3887,12 @@ impl Delegate for Frontend {
                     path: &path,
                 },
             );
+        }
+        if let Some(hover) = &self.file_hover {
+            let zones: Vec<DropDeck> = shown.iter().map(|&d| self.drop_zone(d, &state)).collect();
+            let over = self.file_drop_deck(hover.at);
+            let over = over.map(|deck| self.drop_zone(deck, &state));
+            painter.file_drag(hover, over, &zones, size.width as f32);
         }
         self.hits = painter.hits;
         painter.scene

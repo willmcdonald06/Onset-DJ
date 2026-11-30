@@ -14,6 +14,8 @@ mod rects;
 mod scene;
 mod text;
 mod waveform;
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+mod xdnd;
 
 pub use gpu::Offscreen;
 pub use scene::{Align, Color, Rect, Scene, Shape, Text, WaveformStyle, WaveformView, Weight};
@@ -66,8 +68,19 @@ pub enum Input {
     KeyUp {
         key: Key,
     },
-    /// A file was dragged onto the window and dropped.
-    FileDropped(PathBuf),
+    /// Files are being dragged over the window, and have moved. The position is in
+    /// physical pixels, where the system says (X11 and XWayland).
+    FileHover {
+        paths: Vec<PathBuf>,
+        at: Option<(f32, f32)>,
+    },
+    /// They were dragged away again.
+    FileHoverEnd,
+    /// They were dropped.
+    FilesDropped {
+        paths: Vec<PathBuf>,
+        at: Option<(f32, f32)>,
+    },
     /// Left mouse button or a finger went down, in physical pixels.
     PointerDown {
         id: PointerId,
@@ -226,6 +239,9 @@ pub fn run_on<D: Delegate>(
         error: None,
         title: String::new(),
         cursor: (0.0, 0.0),
+        hovered: Vec::new(),
+        hover_at: None,
+        dropped: Vec::new(),
         hidden: false,
         last_tick: Instant::now(),
         retry_at: None,
@@ -248,6 +264,12 @@ struct App<D> {
     title: String,
     /// Last cursor position, for mouse button events (which carry none).
     cursor: (f32, f32),
+    /// Files being dragged over the window, and where the delegate was last told (if it
+    /// was).
+    hovered: Vec<PathBuf>,
+    hover_at: Option<Option<(f32, f32)>>,
+    /// Files just dropped: they come one by one, and are passed on together.
+    dropped: Vec<PathBuf>,
     /// In the background: ticking, but not drawing.
     hidden: bool,
     last_tick: Instant,
@@ -299,6 +321,8 @@ impl<D: Delegate> App<D> {
                 attributes.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
         }
         let window = Arc::new(event_loop.create_window(attributes)?);
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+        xdnd::install(&window);
         let gpu = gpu::Gpu::new(event_loop, Arc::clone(&window))?;
         self.window = Some(window);
         self.gpu = Some(gpu);
@@ -308,6 +332,36 @@ impl<D: Delegate> App<D> {
     fn send(&mut self, event_loop: &ActiveEventLoop, input: Input) {
         if self.delegate.on_input(input) == Flow::Exit {
             event_loop.exit();
+        }
+    }
+
+    /// Pass on files dragged over the window or dropped on it.
+    fn send_files(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.dropped.is_empty() {
+            let paths = std::mem::take(&mut self.dropped);
+            let at = self.files_at();
+            self.hovered.clear();
+            self.hover_at = None;
+            self.send(event_loop, Input::FilesDropped { paths, at });
+        } else if !self.hovered.is_empty() {
+            let at = self.files_at();
+            if self.hover_at != Some(at) {
+                self.hover_at = Some(at);
+                let paths = self.hovered.clone();
+                self.send(event_loop, Input::FileHover { paths, at });
+            }
+        }
+    }
+
+    /// Where files being dragged are, if the system says.
+    fn files_at(&self) -> Option<(f32, f32)> {
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+        {
+            xdnd::position(self.window.as_ref()?)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")))]
+        {
+            None
         }
     }
 
@@ -463,9 +517,19 @@ impl<D: Delegate> ApplicationHandler for App<D> {
                 self.send(event_loop, input);
             }
             WindowEvent::DroppedFile(path) => {
-                if self.delegate.on_input(Input::FileDropped(path)) == Flow::Exit {
-                    event_loop.exit();
+                self.dropped.push(path);
+            }
+            WindowEvent::HoveredFile(path) => {
+                // Sometimes told twice.
+                if !self.hovered.contains(&path) {
+                    self.hovered.push(path);
+                    self.hover_at = None;
                 }
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.hovered.clear();
+                self.hover_at = None;
+                self.send(event_loop, Input::FileHoverEnd);
             }
             WindowEvent::RedrawRequested => {
                 if self.hidden {
@@ -521,6 +585,7 @@ impl<D: Delegate> ApplicationHandler for App<D> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.send_files(event_loop);
         // Frames tick too, so this is for when there are none.
         if self.last_tick.elapsed() >= TICK {
             self.tick();

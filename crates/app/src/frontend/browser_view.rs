@@ -10,6 +10,7 @@ use dj_library::CollectionKind;
 use dj_library::MAX_RATING;
 use dj_ui::{Align, Color, Rect, Shape};
 
+use super::drop_view::DropDeck;
 use super::layout::Area;
 use super::painter::{Painter, ink_on};
 use super::theme::*;
@@ -34,9 +35,8 @@ pub struct BrowserView<'a> {
     pub notation: KeyNotation,
     /// A track being dragged: its title and the pointer.
     pub drag: Option<(&'a str, (f32, f32))>,
-    /// The deck a dragged track is over: its panel and waveform, and whether it is
-    /// playing (and so won't take the track).
-    pub drop_deck: Option<(DeckId, [Area; 2], bool)>,
+    /// The deck a dragged track is over.
+    pub drop_deck: Option<DropDeck>,
     /// A crate or playlist being named, and the text so far.
     pub naming: Option<(i64, &'a str)>,
     pub delete_armed: bool,
@@ -68,43 +68,8 @@ impl Painter {
         self.toolbar(&v, toolbar);
         let visible = self.track_table(&v, table);
 
-        if let Some((title, (px, py))) = v.drag {
-            self.popup(|p| {
-                // Over a deck: outline it, in its colour, or red if it's playing.
-                let (label, color) = match v.drop_deck {
-                    Some((deck, zones, busy)) => {
-                        let color = match busy {
-                            true => th().danger,
-                            false => th().decks[deck.index()],
-                        };
-                        for zone in zones {
-                            p.rounded(zone, p.px(6.0), color.with_alpha(0.12));
-                            p.push(
-                                Rect::new(zone.x, zone.y, zone.width, zone.height, color)
-                                    .rounded(p.px(6.0))
-                                    .stroke(p.px(2.0)),
-                            );
-                        }
-                        let label = match busy {
-                            true => format!("Deck {} is playing", deck_letter(deck)),
-                            false => format!("Load on deck {}: {title}", deck_letter(deck)),
-                        };
-                        (label, color)
-                    }
-                    None => (title.to_string(), th().decks[0]),
-                };
-                let w = p.px(280.0);
-                let h = p.px(24.0);
-                let ghost = Area::new(px + p.px(12.0), py + p.px(8.0), w, h);
-                p.rounded(ghost, p.px(4.0), color.with_alpha(0.92));
-                p.label(
-                    ghost.inset_x(p.px(8.0)),
-                    label,
-                    12.0,
-                    ink_on(color),
-                    Align::Left,
-                );
-            });
+        if let Some((title, at)) = v.drag {
+            self.track_drag(title, at, v.drop_deck);
         }
         visible
     }

@@ -61,8 +61,9 @@ silence (only until you touch the deck). HELP (or **H**) lists every key.
 Keys act on the selected deck: **Tab** selects the next deck (A/B, or A to D with four), **Space** play/pause, **C**
 (hold) CUE, **Left/Right** seek 4 s, **Up/Down** tempo ±0.02% (**PgUp/PgDn** ±1%),
 **,/.** nudge, **S** sync on/off, **K** key lock, **Q** quantize, **J** slip, **D** reverse, **R**
-tempo range, **P** headphone cue, **E** eject (a stopped deck), **W** record, **U** settings, **N** sampler pads, **T** test tone, **F11** fullscreen (close the window to quit). Drop a file on the
-window to load it onto the selected deck (refused while that deck plays).
+tempo range, **P** headphone cue, **E** eject (a stopped deck), **W** record, **U** settings, **N** sampler pads, **T** test tone, **F11** fullscreen (close the window to quit). Drop a file from
+your file manager on a deck (its panel or its waveform) to load it there; a deck that is
+playing refuses it. (On macOS and Windows it goes to the selected deck, which lights up.)
 
 CUE works like a CDJ: while playing, CUE returns to the cue point and stops. While
 stopped, CUE sets the cue point at the playhead and plays while held; releasing it
