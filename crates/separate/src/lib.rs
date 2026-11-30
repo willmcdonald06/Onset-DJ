@@ -31,8 +31,6 @@ use weights::Weights;
 pub const SAMPLE_RATE: u32 = 44_100;
 /// Frames in a segment: 7.8 s.
 const SEGMENT: usize = 343_980;
-/// Frames in a unit: 1.95 s, the pieces in which stems come out.
-pub const UNIT: usize = SEGMENT / job::SEGMENT_UNITS;
 pub const STEMS: usize = 4;
 /// Channels in the output: the stems' stereo pairs.
 pub const CHANNELS: usize = STEMS * 2;
@@ -54,6 +52,52 @@ pub enum Error {
     Stopped,
 }
 
+/// How much work to put in. Measured against the true stems of MUSDB18's 50 test songs:
+/// on 7 s of each, and on those joined into one track, which is harder than real music.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Quality {
+    /// Segments overlap less, and attention to the bands looks at every other frame.
+    /// 0.04 and 0.2 dB worse, 1.4 times as fast.
+    Fast,
+    #[default]
+    Standard,
+    /// Three passes, averaged: 2.7 times as long. About 0.1 dB better.
+    Best,
+}
+
+impl Quality {
+    pub const ALL: [Quality; 3] = [Quality::Fast, Quality::Standard, Quality::Best];
+
+    /// Units in a segment, of which one overlaps the next.
+    const fn segment_units(self) -> usize {
+        match self {
+            Quality::Fast => 12,
+            Quality::Standard | Quality::Best => 4,
+        }
+    }
+
+    /// Frames in a unit: the pieces in which stems come out.
+    pub const fn unit(self) -> usize {
+        SEGMENT / self.segment_units()
+    }
+
+    /// Passes over the track. All but the first only improve what is there.
+    pub const fn passes(self) -> usize {
+        match self {
+            Quality::Fast | Quality::Standard => 1,
+            Quality::Best => 3,
+        }
+    }
+
+    /// Attention to the bands looks at one in this many frames.
+    const fn key_stride(self) -> usize {
+        match self {
+            Quality::Fast => 2,
+            Quality::Standard | Quality::Best => 1,
+        }
+    }
+}
+
 /// What does the work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Device {
@@ -68,6 +112,7 @@ enum Network {
 
 pub struct Separator {
     network: Network,
+    quality: Quality,
     signal: signal::Signal,
     full: rayon::ThreadPool,
     quiet: rayon::ThreadPool,
@@ -86,6 +131,7 @@ impl Separator {
     pub fn new(
         path: &Path,
         device: &Device,
+        quality: Quality,
         threads: usize,
         quiet: usize,
         setup: impl Fn() + Clone + Send + Sync + 'static,
@@ -93,7 +139,9 @@ impl Separator {
         let weights = Weights::read(path)?;
         let network = match device {
             Device::Cpu => Network::Cpu(Box::new(model::Network::new(&weights)?)),
-            Device::Gpu(card) => Network::Gpu(gpu::Network::new(card, &weights)?),
+            Device::Gpu(card) => {
+                Network::Gpu(gpu::Network::new(card, &weights, quality.key_stride())?)
+            }
         };
         let pool = |threads: usize| {
             let setup = setup.clone();
@@ -106,14 +154,16 @@ impl Separator {
         };
         Ok(Self {
             network,
+            quality,
             signal: signal::Signal::new(),
             full: pool(threads)?,
             quiet: pool(quiet)?,
         })
     }
 
-    pub fn is_gpu(&self) -> bool {
-        matches!(self.network, Network::Gpu(_))
+    /// Whether jobs of this quality can run on it.
+    pub fn suits(&self, quality: Quality) -> bool {
+        self.quality.key_stride() == quality.key_stride()
     }
 
     /// Run the network on one segment.
@@ -133,7 +183,12 @@ impl Separator {
             let levels = prepared.levels;
             let ((bands, time), by_frame) = match &self.network {
                 Network::Cpu(network) => (
-                    network.run(prepared.bands, prepared.time, &mut go_on)?,
+                    network.run(
+                        prepared.bands,
+                        prepared.time,
+                        self.quality.key_stride(),
+                        &mut go_on,
+                    )?,
                     false,
                 ),
                 Network::Gpu(network) => (

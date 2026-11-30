@@ -345,6 +345,12 @@ impl StemPlayer {
         }
     }
 
+    /// Whether all the stems of `track` are attached.
+    pub fn complete(&self, track: TrackId) -> bool {
+        let own = self.set.as_ref();
+        own.is_some_and(|own| own.track == track && own.data.complete())
+    }
+
     /// Whether these very stems are attached.
     pub fn has(&self, set: &StemSet) -> bool {
         self.set

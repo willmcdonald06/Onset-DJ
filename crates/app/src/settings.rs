@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use dj_analysis::KeyNotation;
 use dj_audio_io::AudioSettings;
 use dj_engine::{OutputMode, SAMPLER_DEFAULT_LEVEL, SAMPLER_SLOTS, SampleMode, TempoRange};
+use dj_separate::Quality;
 use dj_ui::WaveformStyle;
 use serde::Deserialize;
 
@@ -82,6 +83,8 @@ pub struct AnalysisSettings {
     pub key: bool,
     /// Separate stems (slow: about a minute per track, and 70 MB of disk).
     pub stems: bool,
+    /// How much work to put into stems.
+    pub quality: Quality,
     /// Separate on a graphics card that proves itself.
     pub gpu: bool,
 }
@@ -93,6 +96,7 @@ impl Default for AnalysisSettings {
             grid: true,
             key: true,
             stems: false,
+            quality: Quality::Standard,
             gpu: true,
         }
     }
@@ -319,6 +323,8 @@ impl Settings {
              key = {key}\n\
              # Stems take about a minute a track, and need the stem model (see Settings).\n\
              stems = {stems}\n\
+             # \"fast\", \"standard\" or \"best\".\n\
+             stem_quality = \"{quality}\"\n\
              # Use a graphics card for that, if there is one that works and is faster.\n\
              gpu = {gpu}\n\
              \n\
@@ -357,6 +363,7 @@ impl Settings {
             grid = self.analysis.grid,
             key = self.analysis.key,
             stems = self.analysis.stems,
+            quality = quality_name(self.analysis.quality),
             gpu = self.analysis.gpu,
             layout = display_mode_name(self.display_mode),
             notation = key_notation_name(self.key_notation),
@@ -411,6 +418,7 @@ struct AnalysisFile {
     beatgrid: Option<bool>,
     key: Option<bool>,
     stems: Option<bool>,
+    stem_quality: Option<String>,
     gpu: Option<bool>,
 }
 
@@ -498,6 +506,12 @@ impl File {
         ] {
             if let Some(on) = value {
                 *field = on;
+            }
+        }
+        if let Some(name) = self.analysis.stem_quality {
+            match Quality::ALL.into_iter().find(|q| quality_name(*q) == name) {
+                Some(quality) => s.analysis.quality = quality,
+                None => problems.push(format!("stem_quality = {name:?} isn't known")),
             }
         }
         s.music_folders = self
@@ -659,6 +673,14 @@ fn parse_tempo_range(percent: u32) -> Option<TempoRange> {
     }
 }
 
+pub fn quality_name(quality: Quality) -> &'static str {
+    match quality {
+        Quality::Fast => "fast",
+        Quality::Standard => "standard",
+        Quality::Best => "best",
+    }
+}
+
 pub fn tempo_range_percent(range: TempoRange) -> u32 {
     match range {
         TempoRange::Percent8 => 8,
@@ -718,6 +740,7 @@ mod tests {
                 grid: false,
                 key: true,
                 stems: true,
+                quality: Quality::Best,
                 gpu: false,
             },
             music_folders: vec![PathBuf::from("/music/a \"b\""), PathBuf::from("/mnt/c")],

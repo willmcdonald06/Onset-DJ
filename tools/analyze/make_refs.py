@@ -9,8 +9,8 @@ OUT_DIR, for:
 
     cargo run --release -p dj-loader --example grid_eval -- OUT_DIR
 
-Unlike analyze.py it writes nothing next to the tracks. Files already done are skipped.
-Uses the same venv as analyze.py (see README.md).
+A development tool: the app never runs it. It writes nothing next to the tracks, and
+skips files already done. See README.md for the venv it needs.
 
     tools/analyze/make_refs.py LIST OUT_DIR
 """

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Will McDonald
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Analysis sidecars written by the offline analyzer (`tools/analyze`): a JSON file
-//! next to each track, named `<track file name>.dj.json`.
+//! Analysis sidecars, by which other programs can supply a track's key and beats: a JSON
+//! file next to each track, named `<track file name>.dj.json`.
 
 use std::path::{Path, PathBuf};
 
@@ -96,7 +96,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_the_analyzer_output() {
+    fn parses_a_sidecar() {
         let text = r#"{"format": "dj-analysis", "version": 1, "analyzer": "x",
             "file": {"name": "a.mp3", "size": 1, "duration": 2.0},
             "bpm": 128.0, "first_downbeat": 0.25, "beats": [0.25, 0.71], "downbeats": [0.25],

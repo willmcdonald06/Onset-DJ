@@ -3,10 +3,12 @@
 ## 0.2.0 (unreleased)
 
 - Windows support.
+- The Python analyzer is gone: nothing needs Python any more. Sidecars (`.dj.json`) are
+  still read.
 - After a crash or power cut, the decks and mixer come back where they were, paused.
 - Stems are separated by the app itself, faster than before and without Python. Press
   a stem pad and they work a few seconds later, from wherever the track is playing. On a graphics card where
-  there is one that works and is faster.
+  there is one that works and is faster. Fast, standard and best quality.
 - Hot cues have names and colours: right-click a set pad.
 - Import cues, loops and crates from Serato (Settings → Library).
 - Pioneer DDJ-FLX4 (beta).

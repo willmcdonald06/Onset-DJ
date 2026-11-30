@@ -104,6 +104,7 @@ pub enum SettingRow {
     AnalyseKey,
     AnalyseStems,
     StemModel,
+    StemQuality,
     StemDevice,
     MusicFolders,
     ImportSerato,
@@ -112,7 +113,7 @@ pub enum SettingRow {
 }
 
 impl SettingRow {
-    pub const ALL: [SettingRow; 21] = [
+    pub const ALL: [SettingRow; 22] = [
         SettingRow::Device,
         SettingRow::Buffer,
         SettingRow::Output,
@@ -131,6 +132,7 @@ impl SettingRow {
         SettingRow::AnalyseKey,
         SettingRow::AnalyseStems,
         SettingRow::StemModel,
+        SettingRow::StemQuality,
         SettingRow::StemDevice,
         SettingRow::Midi,
         SettingRow::About,
@@ -154,6 +156,7 @@ impl SettingRow {
             SettingRow::AnalyseKey => "Key",
             SettingRow::AnalyseStems => "Stems",
             SettingRow::StemModel => "Stem model",
+            SettingRow::StemQuality => "Stem quality",
             SettingRow::StemDevice => "Stems on the graphics card",
             SettingRow::MusicFolders => "Music folders",
             SettingRow::ImportSerato => "Import from Serato",
@@ -181,6 +184,7 @@ impl SettingRow {
             | SettingRow::AnalyseKey
             | SettingRow::AnalyseStems
             | SettingRow::StemModel
+            | SettingRow::StemQuality
             | SettingRow::StemDevice => SettingsTab::Analysis,
             SettingRow::Midi => SettingsTab::Controller,
             SettingRow::About => SettingsTab::About,

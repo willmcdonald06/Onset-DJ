@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Constant-tempo beatgrid from point events: kick markers, or the beats of a beat
-//! tracker ([`fit_beats`], for the offline analyzer's results and for evaluation).
+//! tracker ([`fit_beats`], for evaluation).
 //! The track analysis itself uses [`crate::tempo`], which works from every onset.
 //!
 //! 1. A rough beat period from the most common kick spacing.

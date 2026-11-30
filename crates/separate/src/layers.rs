@@ -649,6 +649,31 @@ pub struct Attention {
 
 pub const HEADS: usize = 8;
 
+/// Which tokens to attend to: all those of one in `stride` frames.
+#[derive(Clone, Copy)]
+pub struct Keys {
+    pub per_frame: usize,
+    pub stride: usize,
+}
+
+impl Keys {
+    fn pick(self, tokens: Buffer, size: usize) -> Buffer {
+        if self.stride == 1 {
+            return tokens;
+        }
+        let frame = self.per_frame * size;
+        let frames = tokens.len() / frame;
+        let mut out = Buffer::zeros(frames.div_ceil(self.stride) * frame);
+        for (out, from) in out
+            .chunks_exact_mut(frame)
+            .zip(tokens.chunks_exact(frame).step_by(self.stride))
+        {
+            out.copy_from_slice(from);
+        }
+        out
+    }
+}
+
 impl Attention {
     pub fn read(w: &Weights, name: &str, size: usize, cross: bool) -> Result<Self, Error> {
         let (attention, norm_memory, norm_forward) = match cross {
@@ -681,7 +706,12 @@ impl Attention {
         })
     }
 
-    pub fn run(&self, x: &[f32], memory: Option<&[f32]>) -> Buffer {
+    pub fn is_cross(&self) -> bool {
+        self.norm_memory.is_some()
+    }
+
+    /// `keys`: which tokens to attend to, if not all.
+    pub fn run(&self, x: &[f32], memory: Option<&[f32]>, keys: Option<Keys>) -> Buffer {
         let size = self.size;
         let head = size / HEADS;
         let query = self.norm_query.run(x);
@@ -690,6 +720,10 @@ impl Attention {
             _ => query.clone(),
         };
         let q = self.projected(&query, 0);
+        let memory = match keys {
+            Some(keys) => keys.pick(memory, size),
+            None => memory,
+        };
         let k = self.projected(&memory, 1);
         let v = self.projected(&memory, 2);
         let tokens = memory.len() / size;

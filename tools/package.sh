@@ -29,10 +29,9 @@ Linux)
     name="onset-dj-$version-linux-$(uname -m)"
     out="dist/$name"
     rm -rf "$out"
-    mkdir -p "$out/tools/analyze" "$out/docs"
+    mkdir -p "$out/docs"
     cp target/release/dj packaging/onset-dj.svg packaging/linux/* "${docs[@]}" "$out/"
     cp docs/* "$out/docs/"
-    cp tools/analyze/{analyze.py,requirements.txt,README.md} "$out/tools/analyze/"
     file="$name.tar.gz"
     tar -C dist -czf "dist/$file" "$name"
     ;;
@@ -46,7 +45,7 @@ Darwin)
     out="dist/$name"
     app="$out/Onset DJ.app"
     rm -rf "$out"
-    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/tools/analyze" "$out/docs"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out/docs"
     lipo -create -output "$app/Contents/MacOS/dj" \
         target/aarch64-apple-darwin/release/dj target/x86_64-apple-darwin/release/dj
     sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
@@ -62,7 +61,6 @@ Darwin)
     cp "${docs[@]}" "$app/Contents/Resources/"
     cp "${docs[@]}" "$out/"
     cp docs/* "$out/docs/"
-    cp tools/analyze/{analyze.py,requirements.txt,README.md} "$out/tools/analyze/"
     # Ad-hoc signature: Apple silicon runs nothing unsigned.
     codesign --force --sign - "$app"
     file="$name.zip"
@@ -76,11 +74,10 @@ MINGW* | MSYS*)
     name="onset-dj-$version-windows-x86_64"
     out="dist/$name"
     rm -rf "$out"
-    mkdir -p "$out/tools/analyze" "$out/docs"
+    mkdir -p "$out/docs"
     cp target/release/dj.exe "$out/Onset DJ.exe"
     cp "${docs[@]}" "$out/"
     cp docs/* "$out/docs/"
-    cp tools/analyze/{analyze.py,requirements.txt,README.md} "$out/tools/analyze/"
     file="$name.zip"
     rm -f "dist/$file"
     (cd dist && 7z a -bso0 "$file" "$name")

@@ -123,7 +123,7 @@ it shows the key the tempo has moved the track to, e.g. `5m (+1)`.
 Detection folds each track's spectrum onto the 12 pitch classes and matches it against
 Temperley's key profiles. On songs with published keys it gets most right; its usual
 slip is reporting the relative major for a minor key (same wheel number, other letter).
-The offline analyzer (`tools/analyze`) gives better keys.
+A [sidecar](#analysis-from-elsewhere)'s key, if there is one, wins.
 
 ## Library and browser
 
@@ -204,13 +204,23 @@ never changes Serato's files or your music.
 - Crates from another computer are matched by file name, where only one track has it.
 - M4A and AIFF tags aren't read yet.
 
-### Offline analysis
+### Analysis from elsewhere
 
-`tools/analyze` (see its README) runs a neural beat and downbeat tracker on a desktop
-and writes `<track>.dj.json` next to each track. The library imports these on its next
-scan. Their key replaces the app's own; their beatgrid is used only when the app isn't
+Another program can supply a track's key and beats in a sidecar, `<track>.dj.json` next to
+it, which the library imports on its next scan:
+
+```json
+{
+ "format": "dj-analysis", "version": 1,
+ "bpm": 128.0, "first_downbeat": 0.123,
+ "key": {"pitch_class": 9, "mode": "minor", "strength": 0.4}
+}
+```
+
+`first_downbeat` is in seconds, `pitch_class` counts semitones up from C, and each value
+may be `null`. The key replaces the app's own. The beatgrid is used only when the app isn't
 sure of its own, since the app's grids sit on the attacks the same way on every track
-(the tracker marks the beat as heard, 10–20 ms later), which is what sync needs.
+(trackers tend to mark the beat as heard, 10–20 ms later), which is what sync needs.
 
 ### Beatgrids
 
@@ -297,6 +307,20 @@ Four chips (**V M B D**) then appear at the right of the pad tabs: lit while tha
 plays, dark while muted, click to toggle. Mutes pressed before the stems arrive apply
 when they do. While separating, the app uses about 700 MB more memory.
 
+**Quality** is chosen in Settings → Library → **Stem quality**:
+
+| | Time | Against the true stems of 50 songs |
+| --- | --- | --- |
+| Fast | 0.7 × | 0.04 to 0.2 dB worse |
+| Standard | 1 | |
+| Best | 2.7 × | about 0.1 dB better |
+
+Differences this small are hard to hear; Fast is for computers that can't keep up. Best
+does the standard pass first, so stems can be played just as soon, and improves the file
+when the decks are stopped; the better stems are there the next time the track is loaded.
+Tracks that have stems keep them: *Analyse again* (with Stems on) separates again those of
+a lower quality than is set.
+
 **Graphics cards** are used through Vulkan, Metal or Direct3D 12, with no drivers to
 install beyond the usual. Because drivers have bugs, each card is tried first: the app
 separates a piece on the processor and again on the card, and only uses the card if the
@@ -307,8 +331,7 @@ drawing was delayed by 3 ms at most on the cards measured.
 
 The separator is [Demucs](https://github.com/adefossez/demucs) (`htdemucs`), rewritten in
 Rust (`crates/separate`): on the same audio it gives what the original gives, to within
-rounding. The offline analyzer (`tools/analyze`) can still make the same files with the
-original, on a CUDA graphics card for example.
+rounding.
 
 How it works (`crates/engine/src/stems.rs`):
 

@@ -28,9 +28,5 @@ done
 mkdir -p "$prefix/share/applications"
 sed "s|^Exec=dj|Exec=\"$prefix/bin/dj\"|" "$here/onset-dj.desktop" \
     > "$prefix/share/applications/onset-dj.desktop"
-# Neural beats and keys (optional; see tools/analyze/README.md there to set it up).
-data="$HOME/.local/share/dj/analyze"
-mkdir -p "$data"
-cp "$here/tools/analyze/"{analyze.py,requirements.txt,README.md} "$data/"
 
 echo "Installed Onset DJ in $prefix. Start it from the menu, or run $prefix/bin/dj"

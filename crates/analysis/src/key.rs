@@ -3,7 +3,7 @@
 
 //! Musical key detection, and key notations (Open Key, Camelot, musical).
 //!
-//! The in-app fallback until the offline analyzer supplies keys:
+//! Used unless a sidecar supplies the key:
 //!
 //! 1. Short-time spectra (Hann window, [`FFT_SIZE`] at 48 kHz, half overlap) of the
 //!    mono signal.

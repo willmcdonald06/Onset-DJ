@@ -3,26 +3,28 @@
 
 //! Separating a track into stems: decode, separate piece by piece, and write its stems
 //! file when all of it is done. Each piece can be played as soon as it is there
-//! ([`StemJob::data`]).
+//! ([`StemJob::data`]). At the best quality the file is written after the first pass, and
+//! again when the others have improved it.
 //!
 //! The track is decoded by the same code that decodes it onto a deck, so the stems line
 //! up with it to the sample.
 //!
 //! Not RT-safe.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dj_engine::stem_codec::{EncodedStem, StemEncoder};
+use dj_engine::stem_codec::{BLOCK_FRAMES, EncodedStem, StemEncoder};
 use dj_engine::{STEM_COUNT, StemData};
-use dj_separate::{Assembler, CHANNELS, Job, SAMPLE_RATE, Segment, Separator, UNIT};
+use dj_separate::{Assembler, CHANNELS, Job, Quality, SAMPLE_RATE, Segment, Separator};
 
 use crate::decode::{LoadError, decode_stereo};
 use crate::flac;
 use crate::resample::{ResampleError, StereoResampler};
-use crate::stems::{STEMS_FORMAT, STEMS_VERSION, stems_path};
+use crate::stems::{STEMS_FORMAT, STEMS_VERSION, quality_name, stems_path};
 
 /// Stems are stored this many times quieter, because they can peak above full scale
 /// where the mix doesn't. The file says so, and loading undoes it.
@@ -60,16 +62,32 @@ pub struct Comparison<'a> {
     pub second_took: Duration,
 }
 
+/// How far a job is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    Going,
+    /// The first pass is done, and the stems file written. There is more to do, to make
+    /// it better.
+    Playable,
+    /// All done, and the stems file written.
+    Done,
+}
+
 /// A track being separated.
 pub struct StemJob {
     path: PathBuf,
     job: Job,
     engine_rate: u32,
     /// For the stems file, at the model's rate, and for decks, at the engine's.
-    for_file: Option<Assembler>,
+    for_file: Vec<Assembler>,
     for_decks: Option<Assembler>,
     /// The file's units, encoded.
     encoded: Vec<Vec<u8>>,
+    /// The first pass's units at the model's rate, if others are to improve them, and
+    /// what the others have so far: the sum, and of how many.
+    kept: HashMap<usize, [EncodedStem; STEM_COUNT]>,
+    improved: HashMap<usize, (Vec<f32>, usize)>,
+    written: bool,
     data: Arc<StemData>,
     /// The last segment separated, and what doing so took.
     last: Option<(Segment, Duration)>,
@@ -81,10 +99,11 @@ impl StemJob {
     pub fn start(
         path: &Path,
         engine_rate: u32,
+        quality: Quality,
         go_on: &mut dyn FnMut() -> bool,
     ) -> Result<Self, SeparateError> {
-        let job = Job::new(decode_stereo(path, SAMPLE_RATE, go_on)?);
-        let data = match unit_frames(engine_rate) {
+        let job = Job::new(decode_stereo(path, SAMPLE_RATE, go_on)?, quality);
+        let data = match unit_frames(quality, engine_rate) {
             Some(frames) => StemData::empty(frames as u64, job.units()),
             None => StemData::empty(1, 0),
         };
@@ -93,8 +112,11 @@ impl StemJob {
             encoded: vec![Vec::new(); job.units()],
             job,
             engine_rate,
-            for_file: None,
+            for_file: Vec::new(),
             for_decks: None,
+            kept: HashMap::new(),
+            improved: HashMap::new(),
+            written: false,
             data: Arc::new(data),
             last: None,
         })
@@ -103,7 +125,11 @@ impl StemJob {
     /// The stems as they come, to play. `None` at engine rates that can't be done in
     /// pieces; then they can only be loaded from the file.
     pub fn data(&self) -> Option<Arc<StemData>> {
-        unit_frames(self.engine_rate).map(|_| Arc::clone(&self.data))
+        unit_frames(self.job.quality(), self.engine_rate).map(|_| Arc::clone(&self.data))
+    }
+
+    pub fn quality(&self) -> Quality {
+        self.job.quality()
     }
 
     pub fn path(&self) -> &Path {
@@ -123,27 +149,36 @@ impl StemJob {
         }
     }
 
-    /// Separate the piece most wanted by someone listening at `focus` (seconds). Returns
-    /// whether that was the last, and the stems file is written. `go_on` and `quiet` are
-    /// as for [`Job::step`].
+    /// Whether all of it can be played, though it may still be improved.
+    pub fn is_playable(&self) -> bool {
+        self.job.is_playable()
+    }
+
+    /// Separate the piece most wanted by someone listening at `focus` (seconds). `go_on`
+    /// and `quiet` are as for [`Job::step`].
     pub fn step(
         &mut self,
         separator: &Separator,
         focus: f64,
         quiet: bool,
         go_on: impl FnMut() -> bool + Send,
-    ) -> Result<bool, SeparateError> {
+    ) -> Result<Progress, SeparateError> {
         let started = Instant::now();
         if let Some(segment) = self.job.step(separator, frame(focus), quiet, go_on)? {
             let took = started.elapsed();
             self.add(&segment)?;
             self.last = Some((segment, took));
         }
-        if !self.job.is_done() {
-            return Ok(false);
+        if self.job.is_done() {
+            self.write(self.job.quality())?;
+            return Ok(Progress::Done);
         }
-        self.write()?;
-        Ok(true)
+        if self.job.is_playable() && !self.written {
+            self.write(Quality::Standard)?;
+            self.written = true;
+            return Ok(Progress::Playable);
+        }
+        Ok(Progress::Going)
     }
 
     /// Do the last piece again with another separator: both results, and how long each
@@ -158,9 +193,9 @@ impl StemJob {
             return Ok(None);
         };
         // Once to get going (shaders are compiled, buffers made).
-        self.job.redo(other, last.index, quiet, &mut go_on)?;
+        self.job.redo(other, last, quiet, &mut go_on)?;
         let started = Instant::now();
-        let audio = self.job.redo(other, last.index, quiet, &mut go_on)?;
+        let audio = self.job.redo(other, last, quiet, &mut go_on)?;
         Ok(Some(Comparison {
             first: &last.audio,
             first_took: *took,
@@ -170,10 +205,11 @@ impl StemJob {
     }
 
     fn add(&mut self, segment: &Segment) -> Result<(), SeparateError> {
+        let quality = self.job.quality();
         // First what may be waited for on a deck.
-        if let Some(frames) = unit_frames(self.engine_rate) {
+        if let (Some(frames), 0) = (unit_frames(quality, self.engine_rate), segment.pass) {
             if self.for_decks.is_none() {
-                self.for_decks = self.job.assembler(frames, CHANNELS);
+                self.for_decks = self.job.assembler(0, frames, CHANNELS);
             }
             let audio = resample(&segment.audio, self.engine_rate)?;
             if let Some(assembler) = &mut self.for_decks {
@@ -182,45 +218,90 @@ impl StemJob {
                 }
             }
         }
-        if self.for_file.is_none() {
-            self.for_file = self.job.assembler(UNIT, CHANNELS);
+        if self.for_file.is_empty() {
+            self.for_file = (0..quality.passes())
+                .filter_map(|pass| self.job.assembler(pass, quality.unit(), CHANNELS))
+                .collect();
         }
-        if let Some(assembler) = &mut self.for_file {
-            let frames = self.job.frames();
-            let units = assembler.add(segment.index, &segment.audio);
-            let encoded: Vec<_> = std::thread::scope(|scope| {
-                let workers: Vec<_> = units
-                    .into_iter()
-                    .map(|(unit, mut audio)| {
-                        scope.spawn(move || {
-                            lower_priority();
-                            let first = unit * UNIT;
-                            audio.truncate((frames - first) * CHANNELS);
-                            for v in &mut audio {
-                                *v /= GAIN;
-                            }
-                            (unit, flac::encode(&audio, CHANNELS, first as u64))
-                        })
-                    })
-                    .collect();
-                workers.into_iter().filter_map(|w| w.join().ok()).collect()
-            });
-            for (unit, bytes) in encoded {
-                self.encoded[unit] = bytes;
+        let Some(assembler) = self.for_file.get_mut(segment.pass) else {
+            return Ok(());
+        };
+        let units = assembler.add(segment.index, &segment.audio);
+        let mut finished = Vec::new();
+        for (unit, audio) in units {
+            match segment.pass {
+                0 => {
+                    if quality.passes() > 1 {
+                        self.kept.insert(unit, compress(&audio));
+                    }
+                    finished.push((unit, audio));
+                }
+                _ => finished.extend(self.improve(unit, audio)),
             }
         }
+        self.encode(finished);
         Ok(())
     }
 
+    /// Take in a unit of a later pass. Once it's the last, the average of them all.
+    fn improve(&mut self, unit: usize, audio: Vec<f32>) -> Option<(usize, Vec<f32>)> {
+        let passes = self.job.quality().passes();
+        let (mut sum, count) = match self.improved.remove(&unit) {
+            Some((mut sum, count)) => {
+                for (v, a) in sum.iter_mut().zip(&audio) {
+                    *v += a;
+                }
+                (sum, count + 1)
+            }
+            None => (audio, 1),
+        };
+        if count + 1 < passes {
+            self.improved.insert(unit, (sum, count));
+            return None;
+        }
+        let first = expand(&self.kept.remove(&unit)?);
+        for (v, a) in sum.iter_mut().zip(&first) {
+            *v = (*v + a) / passes as f32;
+        }
+        Some((unit, sum))
+    }
+
+    /// Encode units for the file.
+    fn encode(&mut self, units: Vec<(usize, Vec<f32>)>) {
+        let frames = self.job.frames();
+        let unit_frames = self.job.quality().unit();
+        let encoded: Vec<_> = std::thread::scope(|scope| {
+            let workers: Vec<_> = units
+                .into_iter()
+                .map(|(unit, mut audio)| {
+                    scope.spawn(move || {
+                        lower_priority();
+                        let first = unit * unit_frames;
+                        audio.truncate((frames - first) * CHANNELS);
+                        for v in &mut audio {
+                            *v /= GAIN;
+                        }
+                        (unit, flac::encode(&audio, CHANNELS, first as u64))
+                    })
+                })
+                .collect();
+            workers.into_iter().filter_map(|w| w.join().ok()).collect()
+        });
+        for (unit, bytes) in encoded {
+            self.encoded[unit] = bytes;
+        }
+    }
+
     /// Write `<track>.stems.flac` next to the track.
-    fn write(&self) -> Result<(), SeparateError> {
+    fn write(&self, quality: Quality) -> Result<(), SeparateError> {
         let target = stems_path(&self.path);
         let mut name = target.file_name().unwrap_or_default().to_os_string();
         name.push(".tmp");
         let temporary = target.with_file_name(name);
         let comment = format!(
             "{STEMS_FORMAT}/{STEMS_VERSION} gain={GAIN:.6} stems=vocals,melody,bass,drums \
-             model=htdemucs"
+             model=htdemucs quality={}",
+            quality_name(quality)
         );
         let frames = self.job.frames() as u64;
         let write = || {
@@ -244,8 +325,8 @@ fn frame(seconds: f64) -> usize {
 }
 
 /// A unit's frames at `rate`, if that's a whole number.
-fn unit_frames(rate: u32) -> Option<usize> {
-    let frames = UNIT as u64 * u64::from(rate);
+fn unit_frames(quality: Quality, rate: u32) -> Option<usize> {
+    let frames = quality.unit() as u64 * u64::from(rate);
     let per_second = u64::from(SAMPLE_RATE);
     (rate > 0 && frames.is_multiple_of(per_second)).then_some((frames / per_second) as usize)
 }
@@ -326,6 +407,23 @@ fn compress(audio: &[f32]) -> [EncodedStem; STEM_COUNT] {
     })
 }
 
+/// Undoes [`compress`].
+fn expand(stems: &[EncodedStem; STEM_COUNT]) -> Vec<f32> {
+    let frames = stems[0].frames() as usize;
+    let mut out = vec![0.0; frames * CHANNELS];
+    let mut block = vec![0.0; BLOCK_FRAMES * 2];
+    for (stem, encoded) in stems.iter().enumerate() {
+        for b in 0..encoded.blocks() {
+            let count = encoded.block(b, &mut block);
+            let to = out[b * BLOCK_FRAMES * CHANNELS..].chunks_exact_mut(CHANNELS);
+            for (to, from) in to.zip(block.chunks_exact(2)).take(count) {
+                to[stem * 2..stem * 2 + 2].copy_from_slice(from);
+            }
+        }
+    }
+    out
+}
+
 /// These threads come on top of the separator's and give way like them. (On Linux they
 /// inherit that; elsewhere they don't.)
 fn lower_priority() {
@@ -338,13 +436,38 @@ mod tests {
 
     #[test]
     fn units_are_whole_at_the_usual_rates() {
-        assert_eq!(unit_frames(44_100), Some(UNIT));
-        for rate in [48_000, 88_200, 96_000, 192_000, 32_000] {
-            let frames = unit_frames(rate).unwrap();
-            let expected = UNIT as f64 * f64::from(rate) / f64::from(SAMPLE_RATE);
-            assert_eq!(frames as f64, expected);
+        for quality in Quality::ALL {
+            let unit = quality.unit();
+            assert_eq!(unit_frames(quality, 44_100), Some(unit));
+            for rate in [48_000, 88_200, 96_000, 192_000, 32_000] {
+                let frames = unit_frames(quality, rate).unwrap();
+                let expected = unit as f64 * f64::from(rate) / f64::from(SAMPLE_RATE);
+                assert_eq!(frames as f64, expected);
+            }
+            assert_eq!(unit_frames(quality, 44_101), None);
         }
-        assert_eq!(unit_frames(44_101), None);
+    }
+
+    #[test]
+    fn later_passes_are_averaged_in() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data/tone-44k1-stereo.flac");
+        let mut job = StemJob::start(&path, 48_000, Quality::Best, &mut || true).unwrap();
+        let unit: Vec<f32> = (0..CHANNELS * 3000)
+            .map(|i| ((i / CHANNELS) as f32 * 0.01).sin() * 0.5)
+            .collect();
+        let close = |a: &[f32], b: &[f32]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
+        };
+        assert!(close(&expand(&compress(&unit)), &unit));
+        job.kept.insert(7, compress(&unit));
+        let twice: Vec<f32> = unit.iter().map(|v| v * 2.0).collect();
+        let thrice: Vec<f32> = unit.iter().map(|v| v * 3.0).collect();
+        assert!(job.improve(7, twice.clone()).is_none());
+        let (number, average) = job.improve(7, thrice).unwrap();
+        assert_eq!(number, 7);
+        assert!(close(&average, &twice));
+        assert!(job.kept.is_empty() && job.improved.is_empty());
     }
 
     /// Segments cut from one long sine, resampled apart and crossfaded, are the sine
@@ -352,19 +475,21 @@ mod tests {
     #[test]
     fn pieces_resampled_apart_fit_together() {
         let rate = 48_000;
-        let segment_frames = UNIT * 4;
-        let total = UNIT * 10;
+        let quality = Quality::Standard;
+        let unit_44 = quality.unit();
+        let segment_frames = unit_44 * 4;
+        let total = unit_44 * 10;
         let wave = |n: usize, rate: u32, channel: usize| {
             let hz = 100.0 + 200.0 * channel as f64;
             (n as f64 * hz / f64::from(rate) * std::f64::consts::TAU).sin() as f32 * 0.5
         };
-        let engine_unit = unit_frames(rate).unwrap();
+        let engine_unit = unit_frames(quality, rate).unwrap();
         // Segments 0..3 start at units 0, 3, 6 (and 9).
-        let mut job = Job::new(vec![0.0; total * 2]);
+        let mut job = Job::new(vec![0.0; total * 2], quality);
         let mut assembler = job.test_assembler(0, engine_unit, CHANNELS);
         let mut out = vec![0.0f32; 10 * engine_unit * CHANNELS];
         for segment in [2, 0, 3, 1] {
-            let start = segment * UNIT * 3;
+            let start = segment * unit_44 * 3;
             let audio: Vec<f32> = (0..segment_frames)
                 .flat_map(|i| (0..CHANNELS).map(move |c| wave(start + i, SAMPLE_RATE, c)))
                 .collect();

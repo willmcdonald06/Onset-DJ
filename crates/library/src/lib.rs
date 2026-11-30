@@ -4,7 +4,7 @@
 //! Track library, stored in SQLite.
 //!
 //! Holds every track found by scanning (tags, duration, size and modification time),
-//! its analysis (BPM, beatgrid, key: from a sidecar written by the offline analyzer, or
+//! its analysis (BPM, beatgrid, key: from a sidecar, or
 //! from the app's own analysis), and its hot cues and saved loops. Tracks are keyed by
 //! their file path. Every change is written at once (in a transaction), so nothing is
 //! lost if the app or the power goes.

@@ -3,7 +3,7 @@
 
 //! Check the separator against the Python original, on one segment.
 //!
-//!     cargo run --release -p dj-separate --example segment -- model.safetensors in.f32 out.f32 [THREADS [CARD]]
+//!     cargo run --release -p dj-separate --example segment -- model.safetensors in.f32 out.f32 [THREADS [CARD [QUALITY]]]
 //!
 //! `in.f32` is a segment of raw 32-bit float stereo at 44.1 kHz, planar (all left, then
 //! all right), and `out.f32` what Demucs makes of it: `[stem][channel][frame]`, drums,
@@ -14,7 +14,7 @@
 use std::path::Path;
 use std::time::Instant;
 
-use dj_separate::{CHANNELS, Device, Job, Separator, UNIT};
+use dj_separate::{CHANNELS, Device, Job, Quality, Separator};
 
 fn floats(path: &str) -> Vec<f32> {
     let bytes = std::fs::read(path).expect("readable file");
@@ -34,8 +34,13 @@ fn main() {
         Some(n) => Device::Gpu(cards[n].clone()),
         None => Device::Cpu,
     };
+    let quality = match args.get(6).map(String::as_str) {
+        Some("fast") => Quality::Fast,
+        Some("best") => Quality::Best,
+        _ => Quality::Standard,
+    };
     let model = Path::new(&args[1]);
-    let separator = Separator::new(model, &device, threads, 1, || ()).expect("model");
+    let separator = Separator::new(model, &device, quality, threads, 1, || ()).expect("model");
     println!("loaded in {:.2?}, {threads} threads", started.elapsed());
     let planar = floats(&args[2]);
     let frames = planar.len() / 2;
@@ -43,8 +48,8 @@ fn main() {
         .flat_map(|i| [planar[i], planar[frames + i]])
         .collect();
     let expected = floats(&args[3]);
-    let mut out = vec![0.0; frames.next_multiple_of(UNIT) * CHANNELS];
-    let mut job = Job::new(track);
+    let mut out = vec![0.0; frames.next_multiple_of(quality.unit()) * CHANNELS];
+    let mut job = Job::new(track, quality);
     let mut assembler = None;
     // Milliseconds in each layer.
     let mut lap = Instant::now();
@@ -59,10 +64,13 @@ fn main() {
             break;
         };
         println!("segment in {:.2?}", started.elapsed());
-        let assembler =
-            assembler.get_or_insert_with(|| job.assembler(UNIT, CHANNELS).expect("started"));
+        if segment.pass > 0 {
+            continue;
+        }
+        let assembler = assembler
+            .get_or_insert_with(|| job.assembler(0, quality.unit(), CHANNELS).expect("started"));
         for (unit, audio) in assembler.add(segment.index, &segment.audio) {
-            let at = unit * UNIT * CHANNELS;
+            let at = unit * quality.unit() * CHANNELS;
             out[at..at + audio.len()].copy_from_slice(&audio);
         }
     }

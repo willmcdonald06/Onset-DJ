@@ -44,6 +44,7 @@ use crate::tracklist::{self, Tracklist};
 use dj_control::{ControlRequest, DeckTarget, GlobalTarget, Target, UiEvent};
 use dj_engine::BeatGrid;
 use dj_loader::{LoadEvent, Loader, TrackInfo};
+use dj_separate::Quality;
 use dj_ui::{Delegate, Flow, FrameSize, Input, Key, Scene};
 use std::sync::mpsc;
 
@@ -1914,6 +1915,13 @@ impl Frontend {
                 let mode = step(&DisplayMode::ALL, &s.display_mode, by);
                 self.change_settings(|s| s.display_mode = mode);
             }
+            SettingRow::StemQuality => {
+                let quality = step(&Quality::ALL, &s.analysis.quality, by);
+                self.change_settings(|s| s.analysis.quality = quality);
+                if let Some(worker) = &self.worker {
+                    worker.set_settings(self.settings.analysis.clone());
+                }
+            }
             SettingRow::AnalyseAuto
             | SettingRow::AnalyseGrid
             | SettingRow::AnalyseKey
@@ -2193,6 +2201,18 @@ impl Frontend {
                         };
                         (on_off(s.analysis.stems), detail)
                     }
+                    SettingRow::StemQuality => match s.analysis.quality {
+                        Quality::Fast => (
+                            "Fast".to_string(),
+                            "For slower computers: 1.4 times as fast, very nearly as clean"
+                                .to_string(),
+                        ),
+                        Quality::Standard => ("Standard".to_string(), "One pass".to_string()),
+                        Quality::Best => (
+                            "Best".to_string(),
+                            "As quick to play; improved when the decks stop".to_string(),
+                        ),
+                    },
                     SettingRow::StemDevice => (
                         on_off(s.analysis.gpu),
                         match (&self.stem_device, s.analysis.gpu) {
@@ -3228,7 +3248,7 @@ impl Frontend {
                     deck, id, analysis, ..
                 } => {
                     // The app's grid sits on the attacks, consistently across tracks;
-                    // a sidecar's (offline analyzer) is the fallback when the app isn't
+                    // a sidecar's is the fallback when the app isn't
                     // sure. A sidecar's key beats the app's.
                     // What the loader was asked to analyse; the rest the library knows.
                     let parts = self.load_parts[deck.index()];

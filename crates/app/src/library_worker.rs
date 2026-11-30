@@ -7,7 +7,7 @@
 //!   tracks (only new or changed files are opened, to read their tags). Folders are
 //!   rescanned every [`RESCAN_INTERVAL`] or on request; drives are looked for every
 //!   [`DRIVE_POLL_INTERVAL`], and scanned when one appears.
-//! - **Sidecars:** analysis files from the offline analyzer are imported as they appear
+//! - **Sidecars:** analysis files from other programs are imported as they appear
 //!   or change.
 //! - **Analysis:** tracks picked in the browser ([`LibraryWorker::analyse`]) are
 //!   decoded and analysed one at a time; with automatic analysis on, so is every track
@@ -108,7 +108,7 @@ impl LibraryWorker {
         settings: AnalysisSettings,
         engine_rate: u32,
     ) -> std::io::Result<Self> {
-        let gpu = settings.gpu;
+        let (gpu, quality) = (settings.gpu, settings.quality);
         let folders = canonical(folders);
         let (requests, inbox) = mpsc::channel();
         let (outbox, events) = mpsc::channel();
@@ -122,6 +122,7 @@ impl LibraryWorker {
             Arc::clone(&paused),
             engine_rate,
             gpu,
+            quality,
         )?);
         let thread_stems = Arc::clone(&stems);
         let thread = std::thread::Builder::new()
@@ -328,6 +329,7 @@ impl Worker {
                         self.stems_swept = false;
                     }
                     self.stems.set_gpu(settings.gpu);
+                    self.stems.set_quality(settings.quality);
                     if !settings.stems {
                         self.stems.clear();
                     }
@@ -517,7 +519,7 @@ impl Worker {
             if force || self.needs_analysis(&path) {
                 self.analyse(&path, &progress);
             }
-            self.queue_stems(&path);
+            self.queue_stems(&path, force);
             if self.queue.is_empty() {
                 self.send(WorkerEvent::Status(String::new()));
             }
@@ -538,7 +540,7 @@ impl Worker {
             return false;
         };
         self.analyse(&path, "");
-        self.queue_stems(&path);
+        self.queue_stems(&path, false);
         self.send(WorkerEvent::Status(String::new()));
         true
     }
@@ -583,9 +585,15 @@ impl Worker {
         self.send(WorkerEvent::Changed);
     }
 
-    /// Hand `path` to the stems worker if stems are wanted and it has none.
-    fn queue_stems(&self, path: &Path) {
-        if self.settings.stems && !dj_loader::stems_path(path).is_file() {
+    /// Hand `path` to the stems worker if stems are wanted and it has none. `improve`: or
+    /// ones of a lower quality than is set now.
+    fn queue_stems(&self, path: &Path, improve: bool) {
+        let file = dj_loader::stems_path(path);
+        let enough = match improve {
+            true => dj_loader::stems_quality(&file) >= Some(self.settings.quality),
+            false => file.is_file(),
+        };
+        if self.settings.stems && !enough {
             self.stems.queue(path.to_path_buf());
         }
     }
@@ -601,7 +609,7 @@ impl Worker {
             return;
         };
         for track in tracks {
-            self.queue_stems(&track.path);
+            self.queue_stems(&track.path, false);
         }
     }
 }

@@ -51,8 +51,8 @@ pub fn analyze_file(
     Ok(dj_analysis::analyze_with(&track, parts))
 }
 pub use resample::{ResampleError, StereoResampler};
-pub use separate::{Comparison, SeparateError, StemJob};
-pub use stems::{LoadedStems, STEMS_SUFFIX, is_stems_file, load_stems, stems_path};
+pub use separate::{Comparison, Progress, SeparateError, StemJob};
+pub use stems::{LoadedStems, STEMS_SUFFIX, is_stems_file, load_stems, stems_path, stems_quality};
 
 use std::path::PathBuf;
 use std::sync::Arc;

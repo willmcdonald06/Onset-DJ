@@ -13,7 +13,7 @@ use rayon::prelude::*;
 
 use crate::buffer::Buffer;
 use crate::layers::{
-    Attention, BandDecoder, BandEncoder, Project, TimeDecoder, TimeEncoder, TokenNorm,
+    Attention, BandDecoder, BandEncoder, Keys, Project, TimeDecoder, TimeEncoder, TokenNorm,
 };
 use crate::signal::{BANDS, FRAMES, PARTS};
 use crate::weights::Weights;
@@ -99,12 +99,13 @@ impl Network {
     }
 
     /// From a segment's spectrogram and waveform to its stems', as [`Signal`](crate::signal::Signal) has them.
-    /// `go_on` is asked before every layer; it may block to pause, or return false to
+    /// Attention to the bands looks at one in `key_stride` frames. `go_on` is asked before every layer; it may block to pause, or return false to
     /// stop.
     pub fn run(
         &self,
         bands: Buffer,
         time: Buffer,
+        key_stride: usize,
         go_on: &mut dyn FnMut() -> bool,
     ) -> Result<(Buffer, Buffer), Error> {
         let mut check = || match go_on() {
@@ -137,9 +138,19 @@ impl Network {
         add(&mut xt, &self.time_positions);
         for (bands, time) in self.band_layers.iter().zip(&self.time_layers) {
             check()?;
-            let y = bands.run(&x, Some(&xt));
+            let keys = Keys {
+                per_frame: BOTTOM_BANDS,
+                stride: key_stride,
+            };
+            let y = match bands.is_cross() {
+                true => bands.run(&x, Some(&xt), None),
+                false => bands.run(&x, None, Some(keys)),
+            };
             check()?;
-            xt = time.run(&xt, Some(&x));
+            xt = match time.is_cross() {
+                true => time.run(&xt, Some(&x), Some(keys)),
+                false => time.run(&xt, None, None),
+            };
             x = y;
         }
         check()?;

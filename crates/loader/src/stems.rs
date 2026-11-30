@@ -3,7 +3,7 @@
 
 //! Loading a track's stems file into a compressed in-memory [`StemSet`].
 //!
-//! Separation (`separate.rs`, or the offline analyzer) writes `<track>.stems.flac` next to
+//! Separation (`separate.rs`) writes `<track>.stems.flac` next to
 //! the track: four stereo
 //! pairs (vocals, melody, bass, drums) in one 8-channel 16-bit FLAC, with a comment tag
 //! `dj-stems/1 gain=<g> ...` giving the gain that undoes any turning down applied to
@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use dj_engine::stem_codec::{EncodedStem, StemEncoder};
 use dj_engine::{STEM_COUNT, StemCache, StemSet, Track};
+use dj_separate::Quality;
 use realfft::RealFftPlanner;
 
 use crate::decode::{LoadError, Source};
@@ -54,6 +55,30 @@ pub fn is_stems_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.to_ascii_lowercase().ends_with(STEMS_SUFFIX))
+}
+
+/// A quality's name in stems files.
+pub(crate) fn quality_name(quality: Quality) -> &'static str {
+    match quality {
+        Quality::Fast => "fast",
+        Quality::Standard => "standard",
+        Quality::Best => "best",
+    }
+}
+
+/// How well the stems in a stems file were separated. `None` if it isn't one.
+pub fn stems_quality(path: &Path) -> Option<Quality> {
+    let source = Source::open(path).ok()?;
+    parse_comment(source.comment.as_deref()).ok()?;
+    let comment = source.comment.unwrap_or_default();
+    let name = comment
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("quality="));
+    let quality = Quality::ALL
+        .into_iter()
+        .find(|q| Some(quality_name(*q)) == name);
+    // Files from before there was a choice.
+    Some(quality.unwrap_or_default())
 }
 
 /// A loaded stem set and how well it fits its track.

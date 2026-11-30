@@ -96,7 +96,7 @@ const BANDS_OUT: usize = BANDS * FRAMES * PARTS * STEMS;
 const TIME_OUT: usize = SEGMENT * 2 * STEMS;
 
 impl Network {
-    pub fn new(card: &Card, weights: &Weights) -> Result<Self, Error> {
+    pub fn new(card: &Card, weights: &Weights, key_stride: usize) -> Result<Self, Error> {
         let (_, adapter) = adapters()
             .into_iter()
             .find(|(c, _)| c == card)
@@ -121,7 +121,7 @@ impl Network {
         let lost = Arc::clone(&problem);
         device.set_device_lost_callback(move |_, message| note(&lost, message));
 
-        let mut plan = Plan::new(&device, &queue, weights);
+        let mut plan = Plan::new(&device, &queue, weights, key_stride);
         let (bands_in, time_in, bands_out, time_out) = plan.network()?;
         let stages = std::mem::take(&mut plan.stages);
         let read = |size: usize| {
@@ -317,6 +317,7 @@ struct Plan<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
     weights: &'a Weights,
+    key_stride: usize,
     shaders: wgpu::ShaderModule,
     pipelines: std::collections::HashMap<&'static str, Arc<wgpu::ComputePipeline>>,
     /// Every buffer made, to use again once nothing else holds it.
@@ -326,11 +327,17 @@ struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue, weights: &'a Weights) -> Self {
+    fn new(
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        weights: &'a Weights,
+        key_stride: usize,
+    ) -> Self {
         Self {
             device,
             queue,
             weights,
+            key_stride,
             // SAFETY: every index the shaders use is worked out from the parameters made
             // here, and stays inside the buffers bound with them.
             shaders: unsafe {
@@ -931,6 +938,7 @@ impl<'a> Plan<'a> {
     }
 
     /// A transformer layer over `rows` tokens; `memory`: another sequence, and its length.
+    /// Bands attended to are thinned out to one frame in `key_stride`.
     fn attention(
         &mut self,
         name: &str,
@@ -980,8 +988,27 @@ impl<'a> Plan<'a> {
             None => (query.clone(), rows),
         };
         let q = self.same(&query, &to_q, 1, rows, 1, false);
-        let k = self.same(&memory, &to_k, 1, tokens, 1, false);
-        let v = self.same(&memory, &to_v, 1, tokens, 1, false);
+        let (k, v, tokens) = if tokens == FRAMES * BOTTOM_BANDS && self.key_stride > 1 {
+            let by_time = Rows {
+                seq: BOTTOM_BANDS,
+                batch: 1,
+            };
+            let frames = FRAMES.div_ceil(self.key_stride);
+            let params = Params {
+                stride: self.key_stride as u32,
+                dilation: 1,
+                across: 1,
+                ..Params::default()
+            };
+            let (from, to) = ((FRAMES, by_time), (frames, by_time));
+            let k = self.convolve(&memory, &to_k, BOTTOM_BANDS, from, to, params);
+            let v = self.convolve(&memory, &to_v, BOTTOM_BANDS, from, to, params);
+            (k, v, frames * BOTTOM_BANDS)
+        } else {
+            let k = self.same(&memory, &to_k, 1, tokens, 1, false);
+            let v = self.same(&memory, &to_v, 1, tokens, 1, false);
+            (k, v, tokens)
+        };
         drop((query, memory));
         let scores = self.tensor(rows, tokens / 4);
         let mixed = self.tensor(rows, groups);
@@ -1146,7 +1173,7 @@ mod tests {
         let model = std::env::var_os("DJ_STEM_MODEL").expect("DJ_STEM_MODEL");
         let weights = Weights::read(std::path::Path::new(&model)).unwrap();
         for card in cards() {
-            let network = Network::new(&card, &weights).unwrap();
+            let network = Network::new(&card, &weights, 1).unwrap();
             let bands = vec![0.1; BANDS * FRAMES * PARTS];
             let time = vec![0.1; SEGMENT * 2];
             assert!(network.run(&bands, &time, &mut || true).is_ok());

@@ -512,10 +512,11 @@ impl Deck {
     }
 
     /// Stems for a loaded track; ignored unless that track is still loaded. Any it has
-    /// already are replaced. The replaced set's `Arc` is only decremented here: the loader frees sets.
+    /// already are replaced, unless those are complete. The replaced set's `Arc` is only decremented here: the loader frees sets.
     pub fn set_stems(&mut self, set: Arc<StemSet>) {
         let loaded = self.track.as_ref().map(|track| track.id());
-        if loaded == Some(set.track()) && !self.stems.has(&set) {
+        let keep = self.stems.has(&set) || self.stems.complete(set.track());
+        if loaded == Some(set.track()) && !keep {
             self.stems.attach(set);
         }
     }

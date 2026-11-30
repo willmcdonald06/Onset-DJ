@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use dj_separate::{Device, Job, Separator, UNIT};
+use dj_separate::{Device, Job, Quality, Separator};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -89,13 +89,22 @@ fn main() {
     let stop = Arc::new(AtomicBool::new(false));
     let stopping = Arc::clone(&stop);
     let device_kind = Device::Gpu(cards[card].clone());
-    let separator = Separator::new(Path::new(&args[1]), &device_kind, 5, 5, || ()).expect("model");
+    let separator = Separator::new(
+        Path::new(&args[1]),
+        &device_kind,
+        Quality::Standard,
+        5,
+        5,
+        || (),
+    )
+    .expect("model");
     let worker = std::thread::spawn(move || {
         let quiet = true;
         let mut segments = 0;
         while !stopping.load(Ordering::Relaxed) {
-            let noise = (0..UNIT * 20 * 2).map(|i| ((i * 7919) % 101) as f32 * 0.001);
-            let mut job = Job::new(noise.collect());
+            let noise =
+                (0..Quality::Standard.unit() * 20 * 2).map(|i| ((i * 7919) % 101) as f32 * 0.001);
+            let mut job = Job::new(noise.collect(), Quality::Standard);
             while !stopping.load(Ordering::Relaxed) {
                 match job.step(&separator, 0, quiet, || true) {
                     Ok(Some(_)) => segments += 1,
