@@ -21,6 +21,7 @@ dj-analysis = { path = "crates/analysis" }
 dj-ui = { path = "crates/ui" }
 dj-loader = { path = "crates/loader" }
 dj-stretch = { path = "crates/stretch" }
+dj-platform = { path = "crates/platform" }
 
 # External
 anyhow = "1"
@@ -45,6 +46,16 @@ serde_json = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 glyphon = "0.12"
 libc = "0.2"
+dunce = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+] }
 toml = "1.2"
 
 [workspace.lints.rust]

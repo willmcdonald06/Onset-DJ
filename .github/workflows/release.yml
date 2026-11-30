@@ -42,6 +42,8 @@ jobs:
             os: ubuntu-24.04-arm
           - name: macOS universal
             os: macos-15
+          - name: Windows x86_64
+            os: windows-2025
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.96.0
@@ -54,6 +56,7 @@ jobs:
         run: cargo test --locked --workspace
       - name: Package
         run: tools/package.sh
+        shell: bash
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}

@@ -290,24 +290,12 @@ fn load_track_stems(
     Ok((Arc::new(loaded.stems), info))
 }
 
-/// How much to lower decode and analysis threads (Linux nice value). They run while
-/// decks play, and must give way to the audio and UI threads: on a four-core Pi a
-/// track's analysis takes a core for several seconds.
-#[cfg(target_os = "linux")]
-const DECODE_NICE: i32 = 10;
-
-/// Lower this thread's priority to `DECODE_NICE` (Linux; a no-op elsewhere).
+/// Lower this thread's priority: decoding and analysis run while decks play, and must
+/// give way to the audio and UI threads. On a four-core Pi a track's analysis takes a
+/// core for several seconds.
 fn lower_priority() {
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: plain syscalls on this thread's own id; no memory is passed.
-        let result = unsafe {
-            let tid = libc::gettid();
-            libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, DECODE_NICE)
-        };
-        if result != 0 {
-            tracing::debug!("couldn't lower a decode thread's priority");
-        }
+    if !dj_platform::lower_thread_priority(dj_platform::Priority::Low) {
+        tracing::debug!("couldn't lower a decode thread's priority");
     }
 }
 

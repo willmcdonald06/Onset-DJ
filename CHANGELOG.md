@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- Windows support.
+
 ## 0.1.0 (unreleased)
 
 The first release.

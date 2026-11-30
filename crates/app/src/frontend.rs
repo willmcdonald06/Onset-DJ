@@ -417,11 +417,12 @@ impl Frontend {
 
     /// Scan a folder dropped on the window into the library.
     fn add_music_folder(&mut self, folder: PathBuf) {
-        let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
-        let known = self.settings.music_folders().iter().any(|f| {
-            let f = std::fs::canonicalize(f).unwrap_or_else(|_| f.clone());
-            folder.starts_with(f)
-        });
+        let folder = dj_platform::canonical(folder);
+        let known = self
+            .settings
+            .music_folders()
+            .iter()
+            .any(|f| folder.starts_with(dj_platform::canonical(f)));
         if known {
             self.notify(format!("{} is already in the library.", tilde(&folder)));
             return;
@@ -2751,7 +2752,7 @@ impl Frontend {
     /// only its waveform is drawn).
     fn load_parts(&self, path: &std::path::Path) -> AnalysisParts {
         let wanted = self.settings.analysis.parts();
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = dj_platform::canonical(path);
         let Some(library) = &self.library else {
             return wanted;
         };
@@ -2796,7 +2797,7 @@ impl Frontend {
                 LoadEvent::Loaded {
                     deck, info, path, ..
                 } => {
-                    let path = std::fs::canonicalize(&path).unwrap_or(path);
+                    let path = dj_platform::canonical(path);
                     let cues = self.restore_cues(deck, info.id, &path);
                     let pads = self.decks[deck.index()].pads;
                     let loop_beats = self.decks[deck.index()].loop_beats;
@@ -3517,9 +3518,8 @@ fn capitalise(text: &str) -> String {
 
 /// `path` with the home folder written as `~`.
 fn tilde(path: &std::path::Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    match home.and_then(|home| path.strip_prefix(home).ok().map(PathBuf::from)) {
-        Some(rest) => format!("~/{}", rest.display()),
+    match dj_platform::home().and_then(|home| path.strip_prefix(home).ok().map(PathBuf::from)) {
+        Some(rest) => PathBuf::from("~").join(rest).display().to_string(),
         None => path.display().to_string(),
     }
 }
@@ -3861,10 +3861,7 @@ fn show_in_folder(path: &std::path::Path) {
     let Some(folder) = path.parent() else {
         return;
     };
-    let opener = match cfg!(target_os = "macos") {
-        true => "open",
-        false => "xdg-open",
-    };
+    let opener = dj_platform::FILE_MANAGER;
     if let Err(err) = std::process::Command::new(opener)
         .arg(folder)
         .stdin(std::process::Stdio::null())
@@ -3882,14 +3879,14 @@ fn session_name(start: i64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    match recorder::local_time(start) {
+    match dj_platform::local_time(start) {
         Some(tm) => format!(
             "{} {} {} {:02}:{:02}",
-            DAYS[tm.tm_wday.clamp(0, 6) as usize],
-            tm.tm_mday,
-            MONTHS[tm.tm_mon.clamp(0, 11) as usize],
-            tm.tm_hour,
-            tm.tm_min
+            DAYS[tm.weekday.min(6) as usize],
+            tm.day,
+            MONTHS[(tm.month.clamp(1, 12) - 1) as usize],
+            tm.hour,
+            tm.minute
         ),
         None => format!("{start}"),
     }

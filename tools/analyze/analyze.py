@@ -36,9 +36,18 @@ from pathlib import Path
 # Run under the tool's own virtualenv (tools/analyze/.venv) when it exists, so plain
 # `tools/analyze/analyze.py` or `python3 analyze.py` finds beat_this and demucs.
 _VENV = Path(__file__).resolve().parent / ".venv"
-if (_VENV / "bin" / "python").exists() and Path(sys.prefix).resolve() != _VENV.resolve():
-    _python = str(_VENV / "bin" / "python")
-    os.execv(_python, [_python, str(Path(__file__).resolve()), *sys.argv[1:]])
+if os.name == "nt":
+    _PYTHON = _VENV / "Scripts" / "python.exe"
+else:
+    _PYTHON = _VENV / "bin" / "python"
+if _PYTHON.exists() and Path(sys.prefix).resolve() != _VENV.resolve():
+    _command = [str(_PYTHON), str(Path(__file__).resolve()), *sys.argv[1:]]
+    if os.name == "nt":
+        # exec on Windows starts a separate process and returns at once, so wait for it.
+        import subprocess
+
+        sys.exit(subprocess.call(_command))
+    os.execv(_command[0], _command)
 
 import numpy as np  # noqa: E402
 

@@ -203,24 +203,13 @@ struct Worker {
 }
 
 fn canonical(folders: Vec<PathBuf>) -> Vec<PathBuf> {
-    folders
-        .into_iter()
-        .map(|f| std::fs::canonicalize(&f).unwrap_or(f))
-        .collect()
+    folders.into_iter().map(dj_platform::canonical).collect()
 }
 
-/// Run this thread at the lowest CPU priority (Linux), so it always gives way.
+/// Run this thread at the lowest CPU priority, so it always gives way.
 fn lowest_priority() {
-    #[cfg(target_os = "linux")]
-    {
-        // SAFETY: plain syscalls on this thread's own id; no memory is passed.
-        let result = unsafe {
-            let tid = libc::gettid();
-            libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 19)
-        };
-        if result != 0 {
-            tracing::debug!("couldn't lower the library thread's priority");
-        }
+    if !dj_platform::lower_thread_priority(dj_platform::Priority::Lowest) {
+        tracing::debug!("couldn't lower the library thread's priority");
     }
 }
 
@@ -356,7 +345,7 @@ impl Worker {
     /// mark tracks that have gone as missing.
     fn scan(&mut self, root: &Path) -> Result<(), dj_library::LibraryError> {
         // Canonical paths throughout, matching how loaded tracks are looked up.
-        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let root = dj_platform::canonical(root);
         let root = root.as_path();
         let mut files = Vec::new();
         collect_audio(root, &mut files);
@@ -653,7 +642,7 @@ impl StemsWorker {
 
 /// The offline analyzer script: `configured` if given, else `$DJ_ANALYZER`, else
 /// `tools/analyze/analyze.py` in a folder above the app (a build in the source tree),
-/// else `~/.local/share/dj/analyze/analyze.py`.
+/// else `analyze/analyze.py` in the app's data folder.
 pub fn find_analyzer(configured: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = configured {
         return path.is_file().then(|| path.to_path_buf());
@@ -667,8 +656,13 @@ pub fn find_analyzer(configured: Option<&Path>) -> Option<PathBuf> {
             .map(|dir| dir.join("tools/analyze/analyze.py"))
             .find(|p| p.is_file())
     });
-    let installed = std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".local/share/dj/analyze/analyze.py"))
+    // Not `data_dir()` on macOS: the documented place is the same on every Unix.
+    let data = match cfg!(target_os = "macos") {
+        true => dj_platform::home().map(|home| home.join(".local/share/dj")),
+        false => Some(dj_platform::data_dir()),
+    };
+    let installed = data
+        .map(|data| data.join("analyze/analyze.py"))
         .filter(|p| p.is_file());
     beside_app.or(installed)
 }
@@ -690,7 +684,7 @@ fn separate(
         .map_err(|e| format!("can't open {}: {e}", log.display()))?;
     let _ = writeln!(file, "\n== {} ==", track.display());
     let stderr = file.try_clone().map_err(|e| e.to_string())?;
-    let mut child = std::process::Command::new("python3")
+    let mut child = dj_platform::background_command(dj_platform::PYTHON)
         .arg(script)
         .arg("--stems-only")
         .arg(track)
@@ -698,7 +692,7 @@ fn separate(
         .stdout(file)
         .stderr(stderr)
         .spawn()
-        .map_err(|e| format!("can't run python3: {e}"))?;
+        .map_err(|e| format!("can't run {}: {e}", dj_platform::PYTHON))?;
     let mut stopped = false;
     loop {
         match child.try_wait() {
@@ -715,7 +709,7 @@ fn separate(
         let pause = paused.load(Ordering::Relaxed);
         if pause != stopped {
             stopped = pause;
-            signal(&child, pause);
+            dj_platform::pause_child(&child, pause);
         }
         std::thread::sleep(STEMS_POLL);
     }
@@ -723,24 +717,6 @@ fn separate(
         true => Ok(()),
         false => Err("the analyzer wrote no stems file".into()),
     }
-}
-
-/// Stop (`true`) or continue a child process (Unix; elsewhere it keeps running).
-fn signal(child: &std::process::Child, stop: bool) {
-    #[cfg(unix)]
-    {
-        let sig = match stop {
-            true => libc::SIGSTOP,
-            false => libc::SIGCONT,
-        };
-        // SAFETY: kill only takes a pid and a signal number. The child has not been
-        // waited for, so its pid is still ours.
-        unsafe {
-            libc::kill(child.id() as libc::pid_t, sig);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (child, stop);
 }
 
 /// The in-app analysis in library terms (seconds, pitch classes).
@@ -808,46 +784,16 @@ fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Mounted removable drives (USB sticks, SD cards).
+/// Mounted removable drives.
 fn removable_drives() -> Vec<Source> {
-    let mut drives = Vec::new();
-    #[cfg(target_os = "linux")]
-    {
-        // Desktop automounters put drives under /run/media/$USER or /media/$USER;
-        // a bare /media/<name> is common on single-user systems like the CM5.
-        if let Ok(mounts) = std::fs::read_to_string("/proc/mounts") {
-            for line in mounts.lines() {
-                let Some(point) = line.split_whitespace().nth(1) else {
-                    continue;
-                };
-                // /proc/mounts escapes spaces as \040.
-                let point = point.replace("\\040", " ");
-                if point.starts_with("/run/media/") || point.starts_with("/media/") {
-                    drives.push(PathBuf::from(point));
-                }
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(entries) = std::fs::read_dir("/Volumes") {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                // The system disk shows up here as a link to /.
-                if std::fs::canonicalize(&path).is_ok_and(|p| p != Path::new("/")) {
-                    drives.push(path);
-                }
-            }
-        }
-    }
-    drives.sort();
-    drives
+    dj_platform::removable_drives()
         .into_iter()
         .map(|path| Source {
+            // A Windows drive (`E:\`) has no file name.
             name: path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .unwrap_or_else(|| path.display().to_string()),
             path,
             removable: true,
         })
@@ -901,7 +847,7 @@ mod tests {
             2
         );
 
-        let flac = std::fs::canonicalize(dir.join("music/tone-44k1-stereo.flac")).unwrap();
+        let flac = dj_platform::canonicalize(&dir.join("music/tone-44k1-stereo.flac")).unwrap();
         worker.analyse(vec![flac.clone()], true);
         assert!(wait_for(&library, |l| {
             l.needing_analysis(ANALYSIS_VERSION, 10)

@@ -166,21 +166,9 @@ fn enable_wal(conn: &Connection) -> Result<(), LibraryError> {
 }
 
 impl Library {
-    /// Where the library lives by default: `$XDG_DATA_HOME/dj/library.db` (usually
-    /// `~/.local/share/dj/`) on Linux, `~/Library/Application Support/dj/` on macOS.
+    /// Where the library lives by default, in the app's data folder.
     pub fn default_path() -> PathBuf {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        let base = match cfg!(target_os = "macos") {
-            true => home.join("Library/Application Support"),
-            false => std::env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
-                // The XDG spec: an empty or relative path counts as not set.
-                .filter(|path| path.is_absolute())
-                .unwrap_or_else(|| home.join(".local/share")),
-        };
-        base.join("dj").join("library.db")
+        dj_platform::data_dir().join("library.db")
     }
 
     /// Open (creating if needed) the library at `path`.
@@ -510,12 +498,15 @@ impl Library {
                 insert.execute([path.to_string_lossy()])?;
             }
         }
-        let prefix = format!("{}/", root.to_string_lossy().trim_end_matches('/'));
+        let root = root.to_string_lossy();
+        let root = root.trim_end_matches(|c| dj_platform::SEPARATORS.contains(c));
         let changed = tx.execute(
             "UPDATE tracks SET missing = 1
              WHERE missing = 0 AND substr(path, 1, length(?1)) = ?1
+               AND instr(?2, substr(path, length(?1) + 1, 1)) > 0
+               AND length(path) > length(?1)
                AND path NOT IN (SELECT path FROM seen)",
-            [prefix],
+            [root, dj_platform::SEPARATORS],
         )?;
         tx.commit()?;
         Ok(changed)

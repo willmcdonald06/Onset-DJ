@@ -521,31 +521,12 @@ fn local_timestamp() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    match local_time(now) {
+    match dj_platform::local_time(now) {
         Some(tm) => format!(
             "{:04}-{:02}-{:02} {:02}-{:02}-{:02}",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday,
-            tm.tm_hour,
-            tm.tm_min,
-            tm.tm_sec
+            tm.year, tm.month, tm.day, tm.hour, tm.minute, tm.second
         ),
         None => format!("recording {now}"),
-    }
-}
-
-/// Unix seconds as local calendar time.
-pub fn local_time(unix: i64) -> Option<libc::tm> {
-    let time = unix as libc::time_t;
-    // SAFETY: `localtime_r` only writes the `tm` we pass and reads `time`; both live on
-    // this stack frame. A zeroed `tm` is a valid value of the plain C struct.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        match libc::localtime_r(&time, &mut tm).is_null() {
-            true => None,
-            false => Some(tm),
-        }
     }
 }
 

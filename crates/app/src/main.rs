@@ -6,6 +6,9 @@
 //! Wires the engine, audio output, controllers, library and UI together. Run `dj --help`
 //! for options and keys.
 
+// A release build on Windows is a window, with no console behind it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod brand;
 mod browser;
 mod cli;
@@ -34,6 +37,7 @@ use crate::settings::Settings;
 static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
 fn main() -> anyhow::Result<()> {
+    dj_platform::attach_console();
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
@@ -406,9 +410,7 @@ fn recordings_folder(cli: &Cli, settings: &Settings) -> std::path::PathBuf {
     }
     let base = match settings.music_folders().into_iter().next() {
         Some(music) => music,
-        None => std::env::var_os("HOME")
-            .map(|home| std::path::PathBuf::from(home).join("Music"))
-            .unwrap_or_else(|| std::path::PathBuf::from(".")),
+        None => dj_platform::music_dir().unwrap_or_else(|| std::path::PathBuf::from(".")),
     };
     base.join(recorder::RECORDINGS_FOLDER)
 }

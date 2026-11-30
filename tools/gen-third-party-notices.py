@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin",
-           "x86_64-apple-darwin"]
+           "x86_64-apple-darwin", "x86_64-pc-windows-msvc"]
 LICENCE_FILE = re.compile(r"^(licen[sc]e|copying|unlicense|notice|copyright)", re.I)
 # Terms that can be combined into a GPL-3.0-or-later program. For "A OR B" one is enough.
 COMPATIBLE = {

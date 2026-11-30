@@ -15,9 +15,12 @@ cpal.workspace = true
 rtrb.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-libc.workspace = true
 # In debug builds, aborts if the audio callback allocates; compiles to nothing in release.
 assert_no_alloc.workspace = true
+
+# Checking the audio thread's scheduling.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 
 [lints]
 workspace = true

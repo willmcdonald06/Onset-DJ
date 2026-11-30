@@ -1,0 +1,11 @@
+# Scripts run under Git Bash on Windows too, and tests compare text files.
+* text=auto eol=lf
+*.png binary
+*.webp binary
+*.ico binary
+*.ttf binary
+*.mp3 binary
+*.flac binary
+*.m4a binary
+*.wav binary
+crates/ui/assets/fonts/OFL.txt -text

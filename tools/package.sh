@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds the release download for this machine's platform into dist/.
 #   Linux: a tarball with the program, desktop entry, icon and install.sh
+#   Windows (Git Bash): a zip with the program
 #   macOS: a zip with a universal (Apple silicon and Intel) Onset DJ.app
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -67,6 +68,22 @@ Darwin)
     file="$name.zip"
     rm -f "dist/$file"
     ditto -c -k --sequesterRsrc --keepParent "$out" "dist/$file"
+    ;;
+MINGW* | MSYS*)
+    # The C and C++ runtime is linked in, so nothing else has to be installed.
+    export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+    cargo build --release --locked -p dj-app
+    name="onset-dj-$version-windows-x86_64"
+    out="dist/$name"
+    rm -rf "$out"
+    mkdir -p "$out/tools/analyze" "$out/docs"
+    cp target/release/dj.exe "$out/Onset DJ.exe"
+    cp "${docs[@]}" "$out/"
+    cp docs/* "$out/docs/"
+    cp tools/analyze/{analyze.py,requirements.txt,README.md} "$out/tools/analyze/"
+    file="$name.zip"
+    rm -f "dist/$file"
+    (cd dist && 7z a -bso0 "$file" "$name")
     ;;
 *)
     echo "error: no packaging for $(uname -s)" >&2

@@ -207,8 +207,7 @@ impl Settings {
         if !self.music_folders.is_empty() {
             return self.music_folders.clone();
         }
-        std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join("Music"))
+        dj_platform::music_dir()
             .filter(|path| path.is_dir())
             .into_iter()
             .collect()
@@ -230,21 +229,9 @@ impl Settings {
         }
     }
 
-    /// The default location: `~/.config/dj/settings.toml` (macOS:
-    /// `~/Library/Application Support/dj/settings.toml`).
+    /// The default location, in the app's settings folder.
     pub fn default_path() -> PathBuf {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        let base = match cfg!(target_os = "macos") {
-            true => home.join("Library/Application Support"),
-            false => std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                // The XDG spec: an empty or relative path counts as not set.
-                .filter(|path| path.is_absolute())
-                .unwrap_or_else(|| home.join(".config")),
-        };
-        base.join("dj").join("settings.toml")
+        dj_platform::config_dir().join("settings.toml")
     }
 
     /// Read `path`. A missing file gives the defaults. An unreadable one is set aside
