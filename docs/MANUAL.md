@@ -259,15 +259,56 @@ pads).
 Hot cues live in the library database, `~/.local/share/dj/library.db` by default
 (`--library FILE` to choose another).
 
+## After a crash
+
+What is on the decks, where, at what tempo, and the mixer are saved every two seconds
+while they change, in `session.toml` next to the library. If the app stops without being
+quit (a crash, a power cut), the next start loads the same tracks at the same places,
+**paused**. Quitting normally, or starting with tracks on the command line, starts afresh.
+If restoring itself goes wrong it isn't tried again.
+
 ## Stems
 
-Run the offline analyzer (`tools/analyze`, see its README) to separate tracks: it
-writes `<track>.stems.flac` next to each one, four stereo stems in one 8-channel FLAC
-(about 2 minutes per track on a laptop CPU, 50–80 MB per track). The library ignores
-these files. When a track with a stems file is loaded, its stems follow about a second
-later, and four chips (**V M B D**) appear at the right of the pad tabs: lit while that
-stem plays, dark while muted, click to toggle. Mutes pressed before the stems arrive
-apply when they do.
+The app separates tracks into vocals, melody, bass and drums by itself, on your
+computer. It needs the stem model (84 MB), downloaded once when you ask for it: Settings
+→ Library → **Stem model**. (Without a network, put `htdemucs.safetensors` in
+`~/.local/share/dj/models/`, `~/Library/Application Support/dj/models/` on macOS or
+`%LOCALAPPDATA%\dj\models\` on Windows.)
+
+Then a track gets its stems in any of three ways:
+
+- **Press a stem pad** on a deck whose track has none. They are separated at once, even
+  while decks play (on a quarter of the cores, at the lowest priority), starting where the
+  deck is, and work from there on after two to four seconds.
+- With **Stems** on in Settings → Library, when it is **loaded onto a deck**.
+- With Stems on, when it is **analysed** in the library (right-click, or everything with
+  *What to analyse* on all tracks). These wait while a deck plays.
+
+The line along the bottom of the deck's overview shows which parts have stems so far. If
+the playhead gets to a part that has none (after a jump, say), the whole mix plays until
+they come, with a short fade; the pads are grey meanwhile. With several decks waiting, the
+one that will run out soonest goes first.
+
+A four-minute track takes about 50 seconds on a 2022 laptop's processor with the decks
+stopped, and 30 to 40 on its graphics card (slower as the laptop heats up), which leaves
+the processor almost idle. It writes `<track>.stems.flac` next to the track, four stereo stems in one 8-channel FLAC
+(50–80 MB), which the library ignores and which also loads with the track from then on.
+Four chips (**V M B D**) then appear at the right of the pad tabs: lit while that stem
+plays, dark while muted, click to toggle. Mutes pressed before the stems arrive apply
+when they do. While separating, the app uses about 700 MB more memory.
+
+**Graphics cards** are used through Vulkan, Metal or Direct3D 12, with no drivers to
+install beyond the usual. Because drivers have bugs, each card is tried first: the app
+separates a piece on the processor and again on the card, and only uses the card if the
+results agree and it is faster. Any failure later on goes back to the processor. What came
+of it is in `graphics-cards.toml` next to the library; delete that to try again. Settings →
+Library → **Stems on the graphics card** turns it off. The card's other work comes first:
+drawing was delayed by 3 ms at most on the cards measured.
+
+The separator is [Demucs](https://github.com/adefossez/demucs) (`htdemucs`), rewritten in
+Rust (`crates/separate`): on the same audio it gives what the original gives, to within
+rounding. The offline analyzer (`tools/analyze`) can still make the same files with the
+original, on a CUDA graphics card for example.
 
 How it works (`crates/engine/src/stems.rs`):
 

@@ -27,16 +27,19 @@ use dj_audio_io::{AudioOutput, CallbackStats, Rescue};
 use dj_engine::{
     ChannelControl, Command, DECKS, DeckAction, DeckId, DeckSnapshot, EngineHandle, EngineSnapshot,
     FxControl, HOT_CUES, HotCue, MasterControl, OutputMode, SAMPLER_SLOTS, STEM_COUNT,
-    SamplerControl, Stem, TempoRange, Transport,
+    SamplerControl, Stem, StemData, TempoRange, Transport,
 };
 use dj_library::{AnalysisSource, CollectionKind, CueKind, CueLabel, Library, StoredCue};
 use dj_ui::WaveformStyle;
 
 use crate::brand;
 use crate::browser::{Browser, Column, Filter, MatchRef, track_key};
-use crate::library_worker::{LibraryWorker, WorkerEvent, find_analyzer, to_library, trusted_grid};
+use crate::library_worker::{LibraryWorker, WorkerEvent, to_library, trusted_grid};
 use crate::recorder::{self, RecordEvent, Recorder};
+use crate::session::{self, Session, SessionFile};
 use crate::settings::{BUFFER_CHOICES, DisplayMode, Settings, tempo_range_percent};
+use crate::stem_model::{self, StemModel};
+use crate::stem_worker::Playhead;
 use crate::tracklist::{self, Tracklist};
 use dj_control::{ControlRequest, DeckTarget, GlobalTarget, Target, UiEvent};
 use dj_engine::BeatGrid;
@@ -202,6 +205,10 @@ pub struct Parts {
     pub control_requests: Option<mpsc::Sender<ControlRequest>>,
     /// Problems starting up, to show the user.
     pub notices: Vec<String>,
+    /// Where the decks are saved in case of a crash.
+    pub session: Option<SessionFile>,
+    /// Put back what a crash left there.
+    pub restore: bool,
 }
 
 /// The connected MIDI controller, as the control thread reported it.
@@ -267,6 +274,14 @@ pub struct Frontend {
     browser: Browser,
     /// The library changed; reload the browser's list soon.
     browser_dirty: bool,
+    stem_model: StemModel,
+    /// What separated stems last.
+    stem_device: Option<String>,
+    /// Tracks being separated, and their stems so far.
+    stems_coming: Vec<(PathBuf, Arc<StemData>)>,
+    last_playheads: Instant,
+    /// Each deck's muted stems at the last frame, to notice presses.
+    muted_stems: [[bool; STEM_COUNT]; DECKS],
     last_browser_reload: Instant,
     /// Rows the browser showed last frame (for paging and keeping the selection visible).
     browser_visible: usize,
@@ -312,7 +327,18 @@ pub struct Frontend {
     session: i64,
     /// What has been played in the running recording.
     tracklist: Option<Tracklist>,
+    session_file: Option<SessionFile>,
+    /// As last saved, and when that was looked at.
+    last_session: Session,
+    last_session_save: Instant,
+    /// What to do to each deck once the track from the session before is loaded.
+    restoring: [Option<session::Deck>; DECKS],
 }
+
+/// How often the stem worker is told where the decks are.
+const PLAYHEAD_REPORT: Duration = Duration::from_millis(200);
+/// How often the session is saved.
+const SESSION_SAVE: Duration = Duration::from_secs(2);
 
 impl Frontend {
     pub fn new(parts: Parts) -> Self {
@@ -331,6 +357,8 @@ impl Frontend {
             recorder,
             control_requests,
             notices,
+            session,
+            restore,
         } = parts;
         let mut frontend = Self {
             engine,
@@ -363,6 +391,11 @@ impl Frontend {
             controller_events,
             browser: Browser::new(),
             browser_dirty: true,
+            stem_model: StemModel::current(),
+            stem_device: None,
+            stems_coming: Vec::new(),
+            last_playheads: Instant::now(),
+            muted_stems: Default::default(),
             last_browser_reload: Instant::now(),
             browser_visible: 10,
             browser_focus: false,
@@ -389,17 +422,94 @@ impl Frontend {
             told_not_realtime: false,
             session: unix_now(),
             tracklist: None,
+            session_file: session,
+            last_session: Session::default(),
+            last_session_save: Instant::now(),
+            restoring: Default::default(),
         };
         frontend.reload_browser();
         frontend.start_session();
         frontend.restore_sampler();
         frontend.apply_theme();
+        frontend.restore_session(restore);
         if !notices.is_empty() {
             frontend.waiting_notices = notices;
             let first = frontend.waiting_notices.remove(0);
             frontend.notify(first);
         }
         frontend
+    }
+
+    /// Put back what was on the decks when the app last stopped without being quit.
+    /// Nothing starts playing.
+    fn restore_session(&mut self, wanted: bool) {
+        let Some(session) = self.session_file.as_ref().and_then(SessionFile::take) else {
+            return;
+        };
+        if !wanted {
+            return;
+        }
+        for command in session.mixer_commands() {
+            self.send(command);
+        }
+        let mut count = 0;
+        for d in session.decks {
+            let Some(deck) = DeckId::ALL.get(d.deck).copied() else {
+                continue;
+            };
+            if d.path.is_file() {
+                self.load_to(deck, d.path.clone());
+                self.restoring[deck.index()] = Some(d);
+                count += 1;
+            }
+        }
+        if count > 0 {
+            self.notify(
+                "The app stopped unexpectedly: the decks are back where they were, paused."
+                    .to_string(),
+            );
+        }
+    }
+
+    /// A track finished loading: if it's one being restored, put its deck back.
+    fn restore_deck(&mut self, deck: DeckId) {
+        let Some(saved) = self.restoring[deck.index()].take() else {
+            return;
+        };
+        let state = self.engine.snapshot();
+        let d = *state.deck(deck);
+        let same = self.decks[deck.index()]
+            .path
+            .as_ref()
+            .is_some_and(|path| *path == dj_platform::canonical(&saved.path));
+        // Not if it's been used already.
+        if same && !d.transport.is_moving() && d.position == d.cue {
+            for command in saved.commands(deck, state.sample_rate) {
+                self.send(command);
+            }
+        }
+    }
+
+    fn save_session(&mut self) {
+        let Some(file) = &self.session_file else {
+            return;
+        };
+        let restoring = self.restoring.iter().any(Option::is_some);
+        if restoring || self.last_session_save.elapsed() < SESSION_SAVE {
+            return;
+        }
+        self.last_session_save = Instant::now();
+        let state = self.engine.snapshot();
+        let paths = std::array::from_fn(|i| self.decks[i].path.as_deref());
+        let session = Session::new(&state, paths);
+        if session == self.last_session {
+            return;
+        }
+        match session.decks.is_empty() {
+            true => file.clear(),
+            false => file.save(&session),
+        }
+        self.last_session = session;
     }
 
     fn send(&mut self, command: Command) {
@@ -475,9 +585,6 @@ impl Frontend {
     fn press(&mut self, action: UiAction) {
         match action {
             UiAction::Deck(deck, action) => {
-                if let DeckAction::ToggleStem(_) | DeckAction::SoloStem(_) = action {
-                    self.explain_missing_stems(deck);
-                }
                 self.send(Command::deck(deck, action));
             }
             UiAction::Cue(deck) => {
@@ -727,7 +834,7 @@ impl Frontend {
     fn analyse(&mut self, paths: Vec<PathBuf>, force: bool) {
         let a = &self.settings.analysis;
         if !(a.grid || a.key || a.stems) {
-            self.notify("Every analysis is off in Settings (ANALYSIS).".to_string());
+            self.notify("Every analysis is off in Settings (Library).".to_string());
             return;
         }
         let Some(worker) = &self.worker else {
@@ -1187,25 +1294,83 @@ impl Frontend {
         self.grab = None;
     }
 
-    /// A stem button was pressed on a deck whose track has no stems: say why nothing
-    /// happens. (The mute still goes to the engine, for stems that are loading.)
-    fn explain_missing_stems(&mut self, deck: DeckId) {
+    /// A stem was muted on a deck (from anywhere) whose track has no stems: get them,
+    /// and say so. The mute still goes to the engine, and applies when they arrive.
+    fn want_stems(&mut self, deck: DeckId) {
         let d = *self.engine.snapshot().deck(deck);
-        if d.track.is_none() || d.stems.available {
+        let Some(path) = self.decks[deck.index()].path.clone() else {
+            return;
+        };
+        if d.track.is_none() || d.stems.ready || self.stems_coming(deck).is_some() {
             return;
         }
-        let has_file = self.decks[deck.index()]
-            .path
-            .as_ref()
-            .is_some_and(|path| dj_loader::stems_path(path).is_file());
-        let message = match has_file {
-            true => format!("Deck {deck:?}'s stems are still loading (or failed to; see the log)."),
-            false => format!(
-                "No stems for deck {deck:?}'s track yet: run tools/analyze/analyze.py on its \
-                 folder (~2 min a track)."
-            ),
+        if dj_loader::stems_path(&path).is_file() {
+            self.notify(format!(
+                "Deck {deck:?}'s stems are still loading (or failed to; see the log)."
+            ));
+            return;
+        }
+        let Some(worker) = &self.worker else {
+            self.notify(format!(
+                "No stems for deck {deck:?}'s track, and no library to separate them with."
+            ));
+            return;
         };
-        self.notify(message);
+        worker.separate_now(path);
+        self.notify(match self.stem_model {
+            StemModel::Installed => {
+                format!("Separating deck {deck:?}'s stems: ready in a few seconds")
+            }
+            StemModel::Downloading(percent) => {
+                format!("Deck {deck:?}'s stems follow once the model is here ({percent}%)")
+            }
+            StemModel::Missing => format!(
+                "Stems need a model, downloaded once ({}): Settings (U), Library, Stem model",
+                stem_model::SIZE_TEXT
+            ),
+        });
+    }
+
+    /// The stems of `deck`'s track as far as they are separated, while that goes on.
+    fn stems_coming(&self, deck: DeckId) -> Option<&Arc<StemData>> {
+        let path = self.decks[deck.index()].path.as_ref()?;
+        let coming = self.stems_coming.iter().find(|(p, _)| p == path);
+        coming.map(|(_, data)| data)
+    }
+
+    /// Tell the stem worker where the decks are.
+    fn report_playheads(&mut self, state: &EngineSnapshot) {
+        if self.last_playheads.elapsed() < PLAYHEAD_REPORT {
+            return;
+        }
+        self.last_playheads = Instant::now();
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        let playheads = DeckId::ALL
+            .into_iter()
+            .filter(|deck| state.deck(*deck).track.is_some())
+            .filter_map(|deck| {
+                let d = state.deck(deck);
+                Some(Playhead {
+                    path: self.decks[deck.index()].path.clone()?,
+                    seconds: d.position as f64 / f64::from(state.sample_rate),
+                    playing: d.transport.is_moving(),
+                })
+            })
+            .collect();
+        worker.set_playheads(playheads);
+    }
+
+    /// Notice stems muted since the last frame.
+    fn watch_stem_mutes(&mut self) {
+        for deck in DeckId::ALL {
+            let muted = self.engine.snapshot().deck(deck).stems.muted;
+            let before = std::mem::replace(&mut self.muted_stems[deck.index()], muted);
+            if muted != before && muted.contains(&true) {
+                self.want_stems(deck);
+            }
+        }
     }
 
     fn scrub(&mut self, deck: DeckId, area: Area, length: u64, x: f32) {
@@ -1715,6 +1880,14 @@ impl Frontend {
             SettingRow::Midi => self.start_learning(),
             SettingRow::MusicFolders => self.remove_last_music_folder(),
             SettingRow::ImportSerato => self.import_serato(),
+            SettingRow::StemModel => {
+                if self.stem_model == StemModel::Missing {
+                    match &self.worker {
+                        Some(worker) => worker.download_stem_model(),
+                        None => self.notify("No library, so stems can't be separated.".into()),
+                    }
+                }
+            }
             SettingRow::About => {}
             SettingRow::Quantize => {
                 let on = !s.quantize;
@@ -1744,12 +1917,14 @@ impl Frontend {
             SettingRow::AnalyseAuto
             | SettingRow::AnalyseGrid
             | SettingRow::AnalyseKey
-            | SettingRow::AnalyseStems => {
+            | SettingRow::AnalyseStems
+            | SettingRow::StemDevice => {
                 fn field(row: SettingRow, s: &mut Settings) -> &mut bool {
                     match row {
                         SettingRow::AnalyseAuto => &mut s.analysis.auto,
                         SettingRow::AnalyseGrid => &mut s.analysis.grid,
                         SettingRow::AnalyseKey => &mut s.analysis.key,
+                        SettingRow::StemDevice => &mut s.analysis.gpu,
                         _ => &mut s.analysis.stems,
                     }
                 }
@@ -2010,21 +2185,39 @@ impl Frontend {
                         "Musical key, for harmonic mixing (a few s a track)".to_string(),
                     ),
                     SettingRow::AnalyseStems => {
-                        let found = find_analyzer(s.analysis.analyzer.as_deref());
-                        let detail = match (&found, s.analysis.stems) {
-                            (Some(path), _) => format!(
-                                "Minutes a track, with the offline analyzer ({})",
-                                tilde(path)
-                            ),
-                            (None, on) => {
-                                warn = on;
-                                "Needs the offline analyzer (tools/analyze): not found; \
-                                 see analyzer in settings.toml"
-                                    .to_string()
-                            }
+                        let missing = self.stem_model == StemModel::Missing;
+                        warn = s.analysis.stems && missing;
+                        let detail = match warn {
+                            true => "Needs the stem model: download it below".to_string(),
+                            false => "About a minute a track, and 70 MB of disk".to_string(),
                         };
                         (on_off(s.analysis.stems), detail)
                     }
+                    SettingRow::StemDevice => (
+                        on_off(s.analysis.gpu),
+                        match (&self.stem_device, s.analysis.gpu) {
+                            (Some(device), _) => format!("Last used: {device}"),
+                            (None, true) => {
+                                "Where there is one that works and is faster".to_string()
+                            }
+                            (None, false) => "The processor is used".to_string(),
+                        },
+                    ),
+                    SettingRow::StemModel => match &self.stem_model {
+                        StemModel::Installed => (
+                            "Installed".to_string(),
+                            "Separates on this computer".to_string(),
+                        ),
+                        StemModel::Downloading(percent) => (
+                            format!("Downloading {percent}%"),
+                            format!("{} from huggingface.co", stem_model::SIZE_TEXT),
+                        ),
+                        StemModel::Missing => (
+                            format!("Download ({})", stem_model::SIZE_TEXT),
+                            "Once, from huggingface.co. Tracks never leave this computer"
+                                .to_string(),
+                        ),
+                    },
                     SettingRow::Waveform => (
                         match s.waveform {
                             WaveformStyle::Spectrum => "Spectrum",
@@ -2048,6 +2241,7 @@ impl Frontend {
                     value,
                     detail,
                     warn,
+                    ready: row != SettingRow::StemModel || self.stem_model == StemModel::Missing,
                 }
             })
             .collect()
@@ -2313,6 +2507,7 @@ impl Frontend {
     fn poll_library(&mut self) {
         let mut notices = Vec::new();
         let mut stems_ready = Vec::new();
+        let mut stems_started = Vec::new();
         let mut imported = false;
         if let Some(worker) = &self.worker {
             while let Some(event) = worker.try_event() {
@@ -2325,7 +2520,18 @@ impl Frontend {
                         notices.push(summary);
                         imported = true;
                     }
+                    WorkerEvent::StemsStarted(path, data) => stems_started.push((path, data)),
                     WorkerEvent::StemsReady(path) => stems_ready.push(path),
+                    WorkerEvent::StemsStopped(path) => {
+                        self.stems_coming.retain(|(p, _)| *p != path);
+                    }
+                    WorkerEvent::StemDevice(device) => self.stem_device = Some(device),
+                    WorkerEvent::StemModel(model) => {
+                        if model == StemModel::Installed {
+                            notices.push("The stem model is ready.".to_string());
+                        }
+                        self.stem_model = model;
+                    }
                 }
             }
         }
@@ -2335,16 +2541,17 @@ impl Frontend {
         if imported {
             self.show_imported_cues();
         }
+        for (path, data) in stems_started {
+            self.loader.attach_stems(path.clone(), Arc::clone(&data));
+            self.stems_coming.retain(|(p, _)| *p != path);
+            self.stems_coming.push((path, data));
+        }
         for path in stems_ready {
-            // A deck holding the track now can use them once it is loaded again.
-            let on_deck = DeckId::ALL
-                .into_iter()
-                .find(|deck| self.decks[deck.index()].path.as_ref() == Some(&path));
-            if let Some(deck) = on_deck {
-                self.notify(format!(
-                    "Stems are ready for {}: load it onto deck {deck:?} again to use them",
-                    file_name(&path)
-                ));
+            // Decks that got them piece by piece have them all.
+            let arrived = self.stems_coming.iter().any(|(p, _)| *p == path);
+            self.stems_coming.retain(|(p, _)| *p != path);
+            if !arrived {
+                self.loader.load_stems(path);
             }
         }
         if self.browser_dirty && self.last_browser_reload.elapsed() >= BROWSER_RELOAD {
@@ -2560,6 +2767,9 @@ impl Frontend {
                 .any(|&deck| state.deck(deck).transport.is_moving());
             worker.set_paused(playing);
         }
+        self.watch_stem_mutes();
+        self.report_playheads(state);
+        self.save_session();
         let dt = self.last_frame.elapsed().as_secs_f64().min(0.5);
         self.last_frame = Instant::now();
         let ids = DeckId::ALL.map(|deck| self.deck_library_id(deck));
@@ -2922,6 +3132,12 @@ impl Frontend {
         self.notify(format!("Loading {name} onto deck {deck:?}"));
         let parts = self.load_parts(&path);
         self.load_parts[deck.index()] = parts;
+        if let Some(worker) = &self.worker
+            && self.settings.analysis.stems
+            && !dj_loader::stems_path(&path).is_file()
+        {
+            worker.separate_now(path.clone());
+        }
         self.loader.load_with(deck, path, parts);
     }
 
@@ -2999,6 +3215,11 @@ impl Frontend {
                         on_air_at: None,
                         listed: false,
                     };
+                    if let Some(data) = self.stems_coming(deck).cloned() {
+                        if let Some(path) = self.decks[deck.index()].path.clone() {
+                            self.loader.attach_stems(path, data);
+                        }
+                    }
                     if std::mem::take(&mut self.play_on_load[deck.index()]) {
                         self.send(Command::deck(deck, DeckAction::PlayPause));
                     }
@@ -3075,12 +3296,14 @@ impl Frontend {
                 }
                 LoadEvent::Failed { deck, path, error } => {
                     let name = file_name(&path);
+                    self.restoring[deck.index()] = None;
                     self.notify(format!("Couldn't load {name} onto deck {deck:?}: {error}"));
                 }
                 LoadEvent::StemsFailed { deck, error, .. } => {
                     self.notify(format!("Deck {deck:?} stems: {error}"));
                 }
-                LoadEvent::Finished { .. } | LoadEvent::StemsLoaded { .. } => {}
+                LoadEvent::Finished { deck, .. } => self.restore_deck(deck),
+                LoadEvent::StemsLoaded { .. } => {}
             }
         }
     }
@@ -3115,6 +3338,12 @@ impl Frontend {
 }
 
 impl Delegate for Frontend {
+    fn on_exit(&mut self) {
+        if let Some(file) = &self.session_file {
+            file.clear();
+        }
+    }
+
     fn on_input(&mut self, input: Input) -> Flow {
         match input {
             Input::FileDropped(path) if path.is_dir() => self.add_music_folder(path),
@@ -3428,6 +3657,7 @@ impl Delegate for Frontend {
                 style,
                 sampler: &state.sampler,
                 sample_names: &self.sample_names,
+                stems_coming: self.stems_coming(deck).map(|data| &**data),
             };
             match (layout.full_decks(), layout.compact()) {
                 (true, true) => painter.deck_compact(view),

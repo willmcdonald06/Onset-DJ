@@ -103,6 +103,8 @@ pub enum SettingRow {
     AnalyseGrid,
     AnalyseKey,
     AnalyseStems,
+    StemModel,
+    StemDevice,
     MusicFolders,
     ImportSerato,
     Midi,
@@ -110,7 +112,7 @@ pub enum SettingRow {
 }
 
 impl SettingRow {
-    pub const ALL: [SettingRow; 19] = [
+    pub const ALL: [SettingRow; 21] = [
         SettingRow::Device,
         SettingRow::Buffer,
         SettingRow::Output,
@@ -128,6 +130,8 @@ impl SettingRow {
         SettingRow::AnalyseGrid,
         SettingRow::AnalyseKey,
         SettingRow::AnalyseStems,
+        SettingRow::StemModel,
+        SettingRow::StemDevice,
         SettingRow::Midi,
         SettingRow::About,
     ];
@@ -149,6 +153,8 @@ impl SettingRow {
             SettingRow::AnalyseGrid => "BPM and beatgrid",
             SettingRow::AnalyseKey => "Key",
             SettingRow::AnalyseStems => "Stems",
+            SettingRow::StemModel => "Stem model",
+            SettingRow::StemDevice => "Stems on the graphics card",
             SettingRow::MusicFolders => "Music folders",
             SettingRow::ImportSerato => "Import from Serato",
             SettingRow::Midi => "MIDI controller",
@@ -173,7 +179,9 @@ impl SettingRow {
             | SettingRow::AnalyseAuto
             | SettingRow::AnalyseGrid
             | SettingRow::AnalyseKey
-            | SettingRow::AnalyseStems => SettingsTab::Analysis,
+            | SettingRow::AnalyseStems
+            | SettingRow::StemModel
+            | SettingRow::StemDevice => SettingsTab::Analysis,
             SettingRow::Midi => SettingsTab::Controller,
             SettingRow::About => SettingsTab::About,
         }
@@ -189,6 +197,7 @@ impl SettingRow {
                 | SettingRow::AnalyseGrid
                 | SettingRow::AnalyseKey
                 | SettingRow::AnalyseStems
+                | SettingRow::StemDevice
         )
     }
 
@@ -196,7 +205,10 @@ impl SettingRow {
     pub fn is_button(self) -> bool {
         matches!(
             self,
-            SettingRow::Midi | SettingRow::MusicFolders | SettingRow::ImportSerato
+            SettingRow::Midi
+                | SettingRow::MusicFolders
+                | SettingRow::ImportSerato
+                | SettingRow::StemModel
         )
     }
 
@@ -229,6 +241,8 @@ pub struct RowView {
     pub detail: String,
     /// Detail drawn as a warning (e.g. the device fell back to another setup).
     pub warn: bool,
+    /// A button row has something to do.
+    pub ready: bool,
     /// For a switch: whether it is on.
     pub on: bool,
 }
@@ -466,12 +480,13 @@ impl Painter {
         let step = |by| UiAction::Settings(SettingsAction::Step(id, by));
         if id.is_switch() {
             self.switch(control, row.on, step(1));
-        } else if id == SettingRow::About {
+        } else if id == SettingRow::About || (id == SettingRow::StemModel && !row.ready) {
             self.bold(control, &row.value, 11.0, th().text, Align::Right);
         } else if id.is_button() {
             let (label, color) = match id {
                 SettingRow::Midi => ("MIDI LEARN", th().warning),
                 SettingRow::ImportSerato => ("IMPORT", th().text),
+                SettingRow::StemModel => ("DOWNLOAD", th().text),
                 _ => ("REMOVE LAST", th().text),
             };
             let (learn, value) = control.split_right(self.px(96.0), self.px(6.0));

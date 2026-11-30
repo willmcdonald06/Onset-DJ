@@ -13,6 +13,7 @@ publish.workspace = true
 dj-platform.workspace = true
 dj-engine.workspace = true
 dj-analysis.workspace = true
+dj-separate.workspace = true
 rubato.workspace = true
 symphonia.workspace = true
 realfft.workspace = true

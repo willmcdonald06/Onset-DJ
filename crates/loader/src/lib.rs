@@ -21,7 +21,9 @@
 //! Not RT-safe.
 
 mod decode;
+mod flac;
 mod resample;
+pub mod separate;
 pub mod stems;
 
 pub use decode::{DecodeStats, FileTags, LoadError, TrackInfo, decode_file, read_tags};
@@ -49,6 +51,7 @@ pub fn analyze_file(
     Ok(dj_analysis::analyze_with(&track, parts))
 }
 pub use resample::{ResampleError, StereoResampler};
+pub use separate::{Comparison, SeparateError, StemJob};
 pub use stems::{LoadedStems, STEMS_SUFFIX, is_stems_file, load_stems, stems_path};
 
 use std::path::PathBuf;
@@ -59,7 +62,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dj_analysis::{Parts, TrackAnalysis};
-use dj_engine::{DECKS, DeckId, StemSet, Track, TrackId, TrackLoad, TrackSender};
+use dj_engine::{DECKS, DeckId, StemData, StemSet, Track, TrackId, TrackLoad, TrackSender};
 
 /// How often the manager checks for tracks it can free when nothing else happens.
 const COLLECT_INTERVAL: Duration = Duration::from_millis(250);
@@ -168,6 +171,13 @@ enum Message {
         path: PathBuf,
         result: Result<DecodeStats, LoadError>,
     },
+    LoadStems {
+        path: PathBuf,
+    },
+    AttachStems {
+        path: PathBuf,
+        data: Arc<StemData>,
+    },
     Shutdown,
 }
 
@@ -180,6 +190,7 @@ struct LoadedInfo {
 
 /// Handle to the loader thread. Dropping it stops the thread.
 pub struct Loader {
+    engine_rate: u32,
     requests: mpsc::Sender<Message>,
     events: mpsc::Receiver<LoadEvent>,
     thread: Option<JoinHandle<()>>,
@@ -200,16 +211,23 @@ impl Loader {
             next_id: 1,
             jobs: [None, None, None, None],
             held: Vec::new(),
+            loaded: [const { None }; DECKS],
             held_stems: Vec::new(),
         };
         let thread = std::thread::Builder::new()
             .name("loader".into())
             .spawn(move || manager.run())?;
         Ok(Self {
+            engine_rate,
             requests,
             events,
             thread: Some(thread),
         })
+    }
+
+    /// The rate tracks are converted to.
+    pub fn engine_rate(&self) -> u32 {
+        self.engine_rate
     }
 
     /// Load `path` onto `deck`, analysing all of it. The result arrives as a
@@ -240,6 +258,23 @@ impl Loader {
             .send(Message::LoadSample { slot, path })
             .is_err()
         {
+            tracing::error!("loader thread has stopped");
+        }
+    }
+
+    /// `path` has a stems file now: put its stems on any deck that holds it. Reported as
+    /// [`LoadEvent::StemsLoaded`] or [`LoadEvent::StemsFailed`].
+    pub fn load_stems(&self, path: PathBuf) {
+        if self.requests.send(Message::LoadStems { path }).is_err() {
+            tracing::error!("loader thread has stopped");
+        }
+    }
+
+    /// Put stems that are still being separated on the decks that hold `path`. They can
+    /// be played as they come.
+    pub fn attach_stems(&self, path: PathBuf, data: Arc<StemData>) {
+        let message = Message::AttachStems { path, data };
+        if self.requests.send(message).is_err() {
             tracing::error!("loader thread has stopped");
         }
     }
@@ -278,7 +313,7 @@ fn load_track_stems(
     };
     if loaded.residual_db > stems::MAX_RESIDUAL_DB {
         return Err(format!(
-            "stems don't match the track ({:.1} dB residual); re-run the analyzer",
+            "stems don't match the track ({:.1} dB residual); separate them again",
             loaded.residual_db
         ));
     }
@@ -358,6 +393,8 @@ struct Manager {
     jobs: [Option<Job>; DECKS],
     /// Every track handed to the engine and not yet freed.
     held: Vec<Arc<Track>>,
+    /// What each deck holds.
+    loaded: [Option<(TrackId, PathBuf)>; DECKS],
     /// Likewise for stems.
     held_stems: Vec<Arc<StemSet>>,
 }
@@ -400,6 +437,7 @@ impl Manager {
                     tracing::error!("engine track queue full; dropping load of {deck:?}");
                     return;
                 }
+                self.loaded[deck.index()] = Some((info.id, path.clone()));
                 self.emit(LoadEvent::Loaded {
                     deck,
                     info,
@@ -422,8 +460,10 @@ impl Manager {
                     });
                 }
             }
+            Message::LoadStems { path } => self.start_stems(&path),
+            Message::AttachStems { path, data } => self.attach(&path, &data),
             Message::Stems { deck, id, result } => {
-                if !self.is_current(deck, id) {
+                if !self.holds(deck, id) {
                     return;
                 }
                 let event = match result {
@@ -569,6 +609,64 @@ impl Manager {
             tracing::error!("cannot start decode thread: {err}");
             self.jobs[deck.index()] = None;
         }
+    }
+
+    /// Put the stems of `path`, whose stems file is new, on the decks that hold it.
+    fn start_stems(&mut self, path: &std::path::Path) {
+        let path = dj_platform::canonical(path);
+        for deck in DeckId::ALL {
+            // A load still running picks the file up itself.
+            let Some((id, _)) = self.loaded[deck.index()].as_ref().filter(|(_, p)| {
+                dj_platform::canonical(p) == path && self.jobs[deck.index()].is_none()
+            }) else {
+                continue;
+            };
+            let id = *id;
+            let Some(track) = self.held.iter().find(|t| t.id() == id).cloned() else {
+                continue;
+            };
+            let outbox = self.outbox.clone();
+            let file = stems_path(&path);
+            let spawned = std::thread::Builder::new()
+                .name(format!("stems-{deck:?}"))
+                .spawn(move || {
+                    lower_priority();
+                    let never = AtomicBool::new(false);
+                    let result = load_track_stems(&file, &track, &never);
+                    let _ = outbox.send(Message::Stems { deck, id, result });
+                });
+            if let Err(err) = spawned {
+                tracing::error!("cannot start stems thread: {err}");
+            }
+        }
+    }
+
+    fn attach(&mut self, path: &std::path::Path, data: &Arc<StemData>) {
+        let path = dj_platform::canonical(path);
+        for deck in DeckId::ALL {
+            let Some((id, _)) = self.loaded[deck.index()]
+                .as_ref()
+                .filter(|(_, p)| dj_platform::canonical(p) == path)
+            else {
+                continue;
+            };
+            let id = *id;
+            // Decoded the same way as the track, so there is no offset.
+            let set = Arc::new(StemSet::shared(id, Arc::clone(data), 0));
+            if self.holds(deck, id) {
+                self.held_stems.push(Arc::clone(&set));
+                if self.tracks.send_stems(deck, set).is_err() {
+                    tracing::error!("engine track queue full; dropping stems");
+                }
+            }
+        }
+    }
+
+    /// Whether `deck` holds track `id` and nothing else is on its way there.
+    fn holds(&self, deck: DeckId, id: TrackId) -> bool {
+        let coming = &self.jobs[deck.index()];
+        matches!(&self.loaded[deck.index()], Some((held, _)) if *held == id)
+            && coming.as_ref().is_none_or(|job| job.id == id)
     }
 
     fn is_current(&self, deck: DeckId, id: TrackId) -> bool {

@@ -511,11 +511,11 @@ impl Deck {
         self.scratching = false;
     }
 
-    /// Stems for a loaded track; ignored unless that track is still loaded. The
-    /// replaced set's `Arc` is only decremented here: the loader frees sets.
+    /// Stems for a loaded track; ignored unless that track is still loaded. Any it has
+    /// already are replaced. The replaced set's `Arc` is only decremented here: the loader frees sets.
     pub fn set_stems(&mut self, set: Arc<StemSet>) {
         let loaded = self.track.as_ref().map(|track| track.id());
-        if loaded == Some(set.track()) && self.stems.track() != Some(set.track()) {
+        if loaded == Some(set.track()) && !self.stems.has(&set) {
             self.stems.attach(set);
         }
     }
@@ -869,7 +869,7 @@ impl Deck {
             slip_mode: self.slip_mode,
             reverse: self.heading_reverse(),
             rolling: self.slip.is_some(),
-            stems: self.stems.snapshot(),
+            stems: self.stems.snapshot(self.position as i64),
             scratching: self.scratch.is_some(),
             ..DeckSnapshot::default()
         };
@@ -914,7 +914,7 @@ impl Deck {
             right.fill(0.0);
             return;
         }
-        self.stems.begin(n);
+        self.stems.begin(n, self.position, self.reverse);
 
         if self.gain == 0.0 {
             if let Some(to) = self.pending_seek.take() {
@@ -2457,11 +2457,8 @@ mod tests {
             deck.load(Some(track));
             // Stems for another track are ignored.
             let (_, other) = track_with_stems(1000);
-            let other = Arc::new(StemSet::new(
-                TrackId(99),
-                [0, 1, 2, 3].map(|s| other.stem(Stem::ALL[s]).clone()),
-                0,
-            ));
+            let data = Arc::clone(other.data());
+            let other = Arc::new(StemSet::shared(TrackId(99), data, 0));
             deck.set_stems(other);
             assert!(!deck.snapshot().stems.available);
             deck.set_stems(stems);

@@ -41,7 +41,7 @@ fn main() -> anyhow::Result<()> {
         let mut samples = Vec::new();
         for f in start..start + 48_000 * 20 {
             let (l, r) = track.frame_unchecked_ready(f);
-            let (vl, vr) = cache.frame(loaded.stems.stem(Stem::Vocals), f as i64 + loaded.offset);
+            let (vl, vr) = cache.frame(loaded.stems.data(), Stem::Vocals, f as i64 + loaded.offset);
             samples.push(((l - vl).clamp(-1.0, 1.0) * 32767.0) as i16);
             samples.push(((r - vr).clamp(-1.0, 1.0) * 32767.0) as i16);
         }

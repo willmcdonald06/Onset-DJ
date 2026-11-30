@@ -55,7 +55,7 @@ pub use sampler::{
     SamplerSnapshot, SlotSnapshot,
 };
 pub use snapshot::EngineSnapshot;
-pub use stems::{STEM_COUNT, STEM_RAMP_SECONDS, Stem, StemCache, StemSet, StemsSnapshot};
+pub use stems::{STEM_COUNT, STEM_RAMP_SECONDS, Stem, StemCache, StemData, StemSet, StemsSnapshot};
 pub use track::{TRACK_CHANNELS, Track, TrackId, TrackWriter};
 
 use std::sync::Arc;

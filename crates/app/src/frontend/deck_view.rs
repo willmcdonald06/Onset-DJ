@@ -7,7 +7,7 @@
 use dj_analysis::{Key as MusicalKey, KeyNotation, TrackAnalysis};
 use dj_engine::{
     DeckAction, DeckId, DeckSnapshot, HotCue, SAMPLER_SLOTS, STEM_COUNT, SampleMode,
-    SamplerSnapshot, Stem, TempoRange, Transport,
+    SamplerSnapshot, Stem, StemData, TempoRange, Transport,
 };
 use dj_loader::TrackInfo;
 use dj_ui::{Align, Rect, WaveformStyle};
@@ -49,6 +49,8 @@ pub struct DeckView<'a> {
     pub style: WaveformStyle,
     pub sampler: &'a SamplerSnapshot,
     pub sample_names: &'a [Option<String>; SAMPLER_SLOTS],
+    /// The track's stems so far, while they are being separated.
+    pub stems_coming: Option<&'a StemData>,
 }
 
 /// Rows of deck controls narrower than this (logical pixels) are drawn compactly.
@@ -64,6 +66,7 @@ impl Painter {
         self.deck_header(&v, header);
         let (overview, rest) = rest.split_top(self.px(34.0), gap);
         self.overview(v.deck, overview, v.d, v.analysis, v.style);
+        self.stems_progress(&v, overview);
 
         // Tempo fader on the outer edge: deck A's left, deck B's right.
         let tempo_w = self.px(40.0);
@@ -93,6 +96,7 @@ impl Painter {
         if inner.height >= self.px(130.0) {
             let (overview, below) = rest.split_top(self.px(18.0), gap);
             self.overview(v.deck, overview, v.d, v.analysis, v.style);
+            self.stems_progress(&v, overview);
             rest = below;
         }
         let tempo_w = self.px(34.0);
@@ -215,6 +219,7 @@ impl Painter {
         let (header, rest) = inner.split_top(self.px(40.0), gap);
         self.deck_header(&v, header);
         self.overview(v.deck, rest, v.d, v.analysis, v.style);
+        self.stems_progress(&v, rest);
     }
 
     fn deck_header(&mut self, v: &DeckView<'_>, area: Area) {
@@ -727,6 +732,26 @@ impl Painter {
         }
     }
 
+    /// Along the bottom of the overview, which parts of the track have stems so far.
+    fn stems_progress(&mut self, v: &DeckView<'_>, area: Area) {
+        let Some(stems) = v.stems_coming else {
+            return;
+        };
+        if v.d.track.is_none() || v.d.length == 0 {
+            return;
+        }
+        let chunk = stems.chunk_frames() as f32 / v.d.length as f32 * area.width;
+        let height = self.px(3.0);
+        for (i, filled) in stems.filled().enumerate() {
+            let x = area.x + chunk * i as f32;
+            let width = chunk.min(area.right() - x);
+            if filled && width > 0.0 {
+                let color = th().stems[Stem::Vocals.index()];
+                self.overlay(Rect::new(x, area.bottom() - height, width, height, color));
+            }
+        }
+    }
+
     fn pads(&mut self, v: &DeckView<'_>, area: Area) {
         let d = v.d;
         let deck = v.deck;
@@ -798,19 +823,13 @@ impl Painter {
                             .iter()
                             .all(|&s| stems.muted[s.index()] == (s != stem)),
                     };
-                    // Without stems the pads stay live (mutes apply once they load)
-                    // but greyed.
-                    let color = match stems.available {
+                    // Where there are no stems (yet) the pads stay live (mutes apply once
+                    // they come) but greyed.
+                    let color = match stems.ready {
                         true => color,
                         false => th().dim_text,
                     };
-                    self.tinted_button(
-                        pad,
-                        label,
-                        lit && stems.available,
-                        color,
-                        stem_pad(deck, i),
-                    );
+                    self.tinted_button(pad, label, lit && stems.ready, color, stem_pad(deck, i));
                     if solo {
                         let caption = Area::new(
                             pad.x,
@@ -818,7 +837,7 @@ impl Painter {
                             pad.width,
                             self.px(12.0),
                         );
-                        let ink = match lit && stems.available {
+                        let ink = match lit && stems.ready {
                             true => ink_on(color),
                             false => th().soft_text,
                         };

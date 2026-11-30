@@ -7,8 +7,8 @@ Free, open-source DJ software for Linux and macOS, with two or four decks.
 - **Two or four decks**, with full-width stacked waveforms coloured by spectrum.
 - **Sync and key lock:** beatgrids are found for you and can be fixed by hand.
 - **Performance pads:** hot cues, saved loops, loop rolls, beat jump, stems, sampler.
-- **Live stems:** mute or solo vocals, melody, bass and drums (tracks are separated
-  beforehand with the [offline analyzer](tools/analyze/README.md)).
+- **Live stems:** mute or solo vocals, melody, bass and drums. Tracks are separated on your
+  own computer, about a minute each.
 - **Beat FX:** echo, reverb, filter, flanger and roll, timed to the beat.
 - **Library:** search, crates, playlists, ratings, history, and *Matching*, which lists
   the tracks that fit what's playing by tempo and key. USB drives appear when plugged in.
@@ -70,7 +70,6 @@ This is the first release. Known limits:
   against a simulated controller.
 - Beatgrids assume a steady tempo. Tracks whose tempo drifts are flagged, and sync is
   unavailable for them.
-- Separating stems needs Python and takes minutes per track on a CPU.
 - On Linux with native Wayland (`--wayland`) dropping files on the window doesn't work;
   the default, XWayland, does.
 

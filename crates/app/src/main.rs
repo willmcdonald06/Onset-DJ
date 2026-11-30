@@ -16,7 +16,11 @@ mod frontend;
 mod import;
 mod library_worker;
 mod recorder;
+mod session;
 mod settings;
+mod stem_device;
+mod stem_model;
+mod stem_worker;
 mod tracklist;
 
 use std::time::Duration;
@@ -345,11 +349,21 @@ fn build_frontend(
             None
         }
     };
+    let default_session = match cli.mode {
+        Mode::Window => Some(library_path.with_file_name("session.toml")),
+        _ => None,
+    };
+    let session = cli
+        .session
+        .clone()
+        .or(default_session)
+        .and_then(|path| session::SessionFile::open(&path));
     let worker = match library.is_some() {
         true => match library_worker::LibraryWorker::spawn(
             library_path,
             files.settings.music_folders(),
             files.settings.analysis.clone(),
+            app.loader.engine_rate(),
         ) {
             Ok(worker) => Some(worker),
             Err(err) => {
@@ -363,6 +377,8 @@ fn build_frontend(
         engine: app.handle,
         loader: app.loader,
         audio: app.audio,
+        session,
+        restore: cli.files.is_empty(),
         play_on_load: std::array::from_fn(|i| cli.play && cli.files.len() > i),
         library,
         settings: files.settings.clone(),

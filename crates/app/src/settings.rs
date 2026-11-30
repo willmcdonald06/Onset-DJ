@@ -80,11 +80,10 @@ pub struct AnalysisSettings {
     pub grid: bool,
     /// Find the musical key.
     pub key: bool,
-    /// Separate stems (with the offline analyzer; slow: minutes per track).
+    /// Separate stems (slow: about a minute per track, and 70 MB of disk).
     pub stems: bool,
-    /// The offline analyzer script (`tools/analyze/analyze.py`); found by itself when
-    /// not set.
-    pub analyzer: Option<PathBuf>,
+    /// Separate on a graphics card that proves itself.
+    pub gpu: bool,
 }
 
 impl Default for AnalysisSettings {
@@ -94,7 +93,7 @@ impl Default for AnalysisSettings {
             grid: true,
             key: true,
             stems: false,
-            analyzer: None,
+            gpu: true,
         }
     }
 }
@@ -318,9 +317,10 @@ impl Settings {
              auto = {auto}\n\
              beatgrid = {grid}\n\
              key = {key}\n\
-             # Stems need the offline analyzer (tools/analyze) and take minutes a track.\n\
+             # Stems take about a minute a track, and need the stem model (see Settings).\n\
              stems = {stems}\n\
-             {analyzer}\
+             # Use a graphics card for that, if there is one that works and is faster.\n\
+             gpu = {gpu}\n\
              \n\
              [display]\n\
              # \"open\", \"camelot\" or \"musical\".\n\
@@ -357,11 +357,7 @@ impl Settings {
             grid = self.analysis.grid,
             key = self.analysis.key,
             stems = self.analysis.stems,
-            analyzer = match &self.analysis.analyzer {
-                Some(path) => format!("analyzer = {}\n", toml_string(&path.to_string_lossy())),
-                None => "# analyzer = \"/path/to/tools/analyze/analyze.py\"   (found by itself)\n"
-                    .to_string(),
-            },
+            gpu = self.analysis.gpu,
             layout = display_mode_name(self.display_mode),
             notation = key_notation_name(self.key_notation),
             waveform = waveform_style_name(self.waveform),
@@ -415,7 +411,7 @@ struct AnalysisFile {
     beatgrid: Option<bool>,
     key: Option<bool>,
     stems: Option<bool>,
-    analyzer: Option<String>,
+    gpu: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -498,16 +494,12 @@ impl File {
             (self.analysis.beatgrid, &mut a.grid),
             (self.analysis.key, &mut a.key),
             (self.analysis.stems, &mut a.stems),
+            (self.analysis.gpu, &mut a.gpu),
         ] {
             if let Some(on) = value {
                 *field = on;
             }
         }
-        a.analyzer = self
-            .analysis
-            .analyzer
-            .filter(|p| !p.trim().is_empty())
-            .map(PathBuf::from);
         s.music_folders = self
             .library
             .folders
@@ -726,7 +718,7 @@ mod tests {
                 grid: false,
                 key: true,
                 stems: true,
-                analyzer: Some(PathBuf::from("/opt/dj/analyze.py")),
+                gpu: false,
             },
             music_folders: vec![PathBuf::from("/music/a \"b\""), PathBuf::from("/mnt/c")],
             sampler: SamplerBank {

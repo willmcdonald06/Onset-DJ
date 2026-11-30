@@ -3,7 +3,8 @@
 
 //! Loading a track's stems file into a compressed in-memory [`StemSet`].
 //!
-//! The offline analyzer writes `<track>.stems.flac` next to the track: four stereo
+//! Separation (`separate.rs`, or the offline analyzer) writes `<track>.stems.flac` next to
+//! the track: four stereo
 //! pairs (vocals, melody, bass, drums) in one 8-channel 16-bit FLAC, with a comment tag
 //! `dj-stems/1 gain=<g> ...` giving the gain that undoes any turning down applied to
 //! avoid clipping. Loading decodes it, converts each stem to the engine rate and
@@ -28,8 +29,8 @@ use crate::resample::StereoResampler;
 
 /// Appended to a track's file name to name its stems file.
 pub const STEMS_SUFFIX: &str = ".stems.flac";
-const STEMS_FORMAT: &str = "dj-stems";
-const STEMS_VERSION: u32 = 1;
+pub(crate) const STEMS_FORMAT: &str = "dj-stems";
+pub(crate) const STEMS_VERSION: u32 = 1;
 /// Largest misalignment between stems and track looked for, in seconds.
 const MAX_OFFSET_SECONDS: f64 = 0.1;
 /// Window length for the alignment search (frames, a power of two).
@@ -259,7 +260,7 @@ fn stem_sum(stems: &StemSet, caches: &mut [StemCache; STEM_COUNT], frame: i64) -
         .iter()
         .zip(caches.iter_mut())
         .map(|(&stem, cache)| {
-            let (l, r) = cache.frame(stems.stem(stem), at);
+            let (l, r) = cache.frame(stems.data(), stem, at);
             l + r
         })
         .sum()
@@ -280,7 +281,7 @@ fn residual_db(track: &Track, stems: &StemSet, offset: i64, starts: &[usize]) ->
             let (ml, mr) = track.frame_unchecked_ready(frame);
             let (mut sl, mut sr) = (0.0, 0.0);
             for (&stem, cache) in dj_engine::Stem::ALL.iter().zip(caches.iter_mut()) {
-                let (l, r) = cache.frame(stems.stem(stem), frame as i64 + offset);
+                let (l, r) = cache.frame(stems.data(), stem, frame as i64 + offset);
                 sl += l;
                 sr += r;
             }

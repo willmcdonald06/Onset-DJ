@@ -162,44 +162,6 @@ pub fn lower_thread_priority(priority: Priority) -> bool {
     }
 }
 
-/// Stop (`true`) or continue a child process. Windows has no such thing: start the child
-/// with [`background_command`] instead, so it gives way.
-pub fn pause_child(child: &std::process::Child, stop: bool) {
-    #[cfg(unix)]
-    {
-        let signal = match stop {
-            true => libc::SIGSTOP,
-            false => libc::SIGCONT,
-        };
-        // SAFETY: kill only takes a pid and a signal number. The child has not been
-        // waited for, so its pid is still ours.
-        unsafe {
-            libc::kill(child.id() as libc::pid_t, signal);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (child, stop);
-}
-
-/// A command for long background work: on Windows at idle priority and without a console
-/// window popping up.
-pub fn background_command(program: &str) -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut command = std::process::Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        command.creation_flags(windows::BACKGROUND_PROCESS);
-    }
-    command
-}
-
-/// The command that runs Python 3.
-pub const PYTHON: &str = match cfg!(windows) {
-    true => "py",
-    false => "python3",
-};
-
 /// The command that opens a folder in the file manager.
 pub const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
     "open"
@@ -271,15 +233,13 @@ mod windows {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
     use windows_sys::Win32::System::Threading::{
-        CREATE_NO_WINDOW, GetCurrentThread, IDLE_PRIORITY_CLASS, SetThreadPriority,
-        THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_IDLE,
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_IDLE,
     };
     use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     use windows_sys::Win32::UI::Shell::{FOLDERID_Music, SHGetKnownFolderPath};
 
     use super::{LocalTime, Priority};
 
-    pub const BACKGROUND_PROCESS: u32 = IDLE_PRIORITY_CLASS | CREATE_NO_WINDOW;
     /// `DRIVE_REMOVABLE` of GetDriveTypeW.
     const REMOVABLE: u32 = 2;
     /// 1601 to 1970 in FILETIME units (100 ns).

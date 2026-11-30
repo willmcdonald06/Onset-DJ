@@ -24,7 +24,8 @@ cargo run --release -- --help
 | `engine` | Audio graph, `process(out, frames)`; no hardware deps | `Engine::process`: yes |
 | `audio-io` | `cpal` device selection, stream, callback stats | data callback: yes |
 | `stretch` | `TimeStretcher` trait; Signalsmith Stretch (vendored C++, MIT) | `process`: yes |
-| `loader` | Decoding (`symphonia`), resampling (`rubato`), stems loading, loader thread | no |
+| `loader` | Decoding (`symphonia`), resampling (`rubato`), stems loading and writing, loader thread | no |
+| `separate` | Stem separation: HTDemucs on the CPU and on graphics cards (wgpu) | no |
 | `control` | MIDI ports, mappings (DJ-505), control thread, MIDI monitor | no |
 | `library` | SQLite library: tracks, analysis, hot cues; sidecar import | no |
 | `analysis` | Waveform summaries (3-band, multi-resolution), kick markers | no |

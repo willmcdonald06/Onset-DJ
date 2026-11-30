@@ -28,7 +28,7 @@ done
 mkdir -p "$prefix/share/applications"
 sed "s|^Exec=dj|Exec=\"$prefix/bin/dj\"|" "$here/onset-dj.desktop" \
     > "$prefix/share/applications/onset-dj.desktop"
-# Stems and neural beats (optional; see tools/analyze/README.md there to set it up).
+# Neural beats and keys (optional; see tools/analyze/README.md there to set it up).
 data="$HOME/.local/share/dj/analyze"
 mkdir -p "$data"
 cp "$here/tools/analyze/"{analyze.py,requirements.txt,README.md} "$data/"

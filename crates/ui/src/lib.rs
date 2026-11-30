@@ -114,6 +114,8 @@ pub trait Delegate {
     fn title(&mut self) -> Option<String> {
         None
     }
+    /// The app is quitting as asked (not because something failed).
+    fn on_exit(&mut self) {}
 }
 
 #[derive(Debug, Clone)]
@@ -270,6 +272,13 @@ impl<D: Delegate> App<D> {
 }
 
 impl<D: Delegate> ApplicationHandler for App<D> {
+    // Not after `run_app`: on macOS quitting from the menu never returns from it.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.error.is_none() {
+            self.delegate.on_exit();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;

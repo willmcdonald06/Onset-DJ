@@ -74,6 +74,9 @@ pub struct Cli {
     pub wayland: bool,
     /// Library database; `None` uses the default location.
     pub library: Option<PathBuf>,
+    /// Where the decks are saved in case of a crash. `None`: next to the library with a
+    /// window, nowhere without.
+    pub session: Option<PathBuf>,
     /// Music folders to scan (empty: ~/Music).
     pub music: Vec<PathBuf>,
     /// Where recordings go; `None`: `Recordings` in the music folder.
@@ -93,6 +96,7 @@ impl Cli {
             no_midi: false,
             play: false,
             wayland: false,
+            session: None,
             library: None,
             music: Vec::new(),
             recordings: None,
@@ -192,6 +196,7 @@ impl Cli {
                 "--play" => cli.play = true,
                 "--wayland" => cli.wayland = true,
                 "--library" => cli.library = Some(PathBuf::from(value(&mut args, &arg)?)),
+                "--session" => cli.session = Some(PathBuf::from(value(&mut args, &arg)?)),
                 "--music" => cli.music.push(PathBuf::from(value(&mut args, &arg)?)),
                 "--recordings" => cli.recordings = Some(PathBuf::from(value(&mut args, &arg)?)),
                 "--key-notation" => {
@@ -346,6 +351,8 @@ OPTIONS:
   --library FILE       Library database (hot cues, loops). Default:
                        ~/.local/share/dj/library.db (macOS: ~/Library/Application
                        Support/dj/library.db)
+  --session FILE       What is on the decks, saved to put back after a crash.
+                       Default: session.toml next to the library
   --key-notation N     How keys are shown: open (Open Key, default), camelot, or
                        musical (e.g. F♯m)
   --waveform STYLE     Waveform colours: spectrum (default; red bass, green mids,

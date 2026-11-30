@@ -236,6 +236,42 @@ impl Sink {
     }
 }
 
+/// Decode all of `path` to interleaved stereo at `sample_rate`, for work that needs the
+/// whole track at full precision. Stops when `go_on` returns false.
+pub(crate) fn decode_stereo(
+    path: &Path,
+    sample_rate: u32,
+    go_on: &mut dyn FnMut() -> bool,
+) -> Result<Vec<f32>, LoadError> {
+    let mut source = Source::open(path)?;
+    let mut samples = Vec::new();
+    let mut emit = |left: &[f32], right: &[f32]| {
+        samples.extend(left.iter().zip(right).flat_map(|(&l, &r)| [l, r]));
+    };
+    let mut resampler = match source.sample_rate == sample_rate {
+        true => None,
+        false => Some(StereoResampler::new(source.sample_rate, sample_rate)?),
+    };
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    while source.next_stereo(&mut left, &mut right)? {
+        if !go_on() {
+            return Err(LoadError::Cancelled);
+        }
+        match resampler.as_mut() {
+            Some(resampler) => resampler.push(&left, &right, &mut emit)?,
+            None => emit(&left, &right),
+        }
+    }
+    if let Some(resampler) = resampler.as_mut() {
+        resampler.finish(&mut emit)?;
+    }
+    match samples.is_empty() {
+        true => Err(LoadError::Empty),
+        false => Ok(samples),
+    }
+}
+
 /// An open file: demuxer plus decoder for its default audio track.
 pub(crate) struct Source {
     format: Box<dyn FormatReader>,
