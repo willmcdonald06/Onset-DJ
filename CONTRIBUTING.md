@@ -7,6 +7,12 @@ By contributing you agree that your contribution is licensed under the GPL, vers
 or later, with the additional terms in [NOTICE](NOTICE). You keep the copyright in what
 you write.
 
+You also allow Will McDonald to distribute your contribution, as part of Onset DJ,
+through app stores such as Apple's and Google's under those stores' terms, provided the
+source of that version remains available under the GPL. (Apple's terms add limits that
+the GPL doesn't allow, so without this one contribution could keep the app off iPhones
+and iPads.) Please only contribute work you have the right to license this way.
+
 ## Building
 
 You need Rust 1.89 or later and a C++ compiler; on Linux also the ALSA headers
