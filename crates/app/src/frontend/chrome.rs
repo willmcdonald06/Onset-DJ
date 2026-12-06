@@ -54,6 +54,8 @@ pub struct TopBar<'a> {
     pub quantize: bool,
     pub zoom_seconds: f64,
     pub stats: &'a StatsSnapshot,
+    /// An audio device is open.
+    pub sound: bool,
     pub help: bool,
     /// Kick offset in ms between two playing decks, and which (the first is ahead
     /// when positive).
@@ -66,7 +68,8 @@ pub struct TopBar<'a> {
 }
 
 impl Painter {
-    pub fn top_bar(&mut self, area: Area, v: TopBar<'_>) {
+    /// The top bar's background.
+    pub(super) fn bar(&mut self, area: Area) {
         self.push(
             Rect::new(area.x, area.y, area.width, area.height, th().panel_top).gradient(th().panel),
         );
@@ -79,6 +82,10 @@ impl Painter {
             ),
             th().line,
         );
+    }
+
+    pub fn top_bar(&mut self, area: Area, v: TopBar<'_>) {
+        self.bar(area);
         let inner = Area::new(
             area.x + self.px(12.0),
             area.y + self.px(5.0),
@@ -90,7 +97,7 @@ impl Painter {
         let (name, rest) = inner.split_left(self.px(96.0), self.px(12.0));
         self.wordmark(name);
         let (health, rest) = rest.split_left(self.px(118.0), self.px(10.0));
-        self.audio_health(health, v.stats);
+        self.audio_health(health, v.stats, v.sound);
         // REC lights up and shows how long it has been recording.
         let (rec, rest) = rest.split_left(self.px(54.0), self.px(8.0));
         let label = match v.recording {
@@ -158,7 +165,7 @@ impl Painter {
     }
 
     /// The product's mark and name, left aligned in `area`.
-    fn wordmark(&mut self, area: Area) {
+    pub(super) fn wordmark(&mut self, area: Area) {
         let size = self.px(20.0).round();
         let (mark, text) = area.split_left(size, self.px(7.0));
         let (left, top) = (
@@ -292,7 +299,7 @@ impl Painter {
     }
 
     /// Callback-duration histogram (log-scaled bars) and the xrun count.
-    fn audio_health(&mut self, area: Area, stats: &StatsSnapshot) {
+    pub(super) fn audio_health(&mut self, area: Area, stats: &StatsSnapshot, sound: bool) {
         let bar_w = self.px(3.0);
         let gap = self.px(1.0);
         let max_count = stats.histogram.iter().copied().max().unwrap_or(0).max(1);
@@ -315,10 +322,11 @@ impl Painter {
             );
         }
         let x = area.x + HISTOGRAM_BUCKETS as f32 * (bar_w + gap) + self.px(8.0);
-        let (text, color) = match stats.xruns {
-            0 => ("audio ok".to_string(), th().soft_text),
-            1 => ("1 dropout".to_string(), th().danger),
-            n => (format!("{n} dropouts"), th().danger),
+        let (text, color) = match (sound, stats.xruns) {
+            (false, _) => ("NO AUDIO".to_string(), th().danger),
+            (true, 0) => ("audio ok".to_string(), th().soft_text),
+            (true, 1) => ("1 dropout".to_string(), th().danger),
+            (true, n) => (format!("{n} dropouts"), th().danger),
         };
         self.label(
             Area::new(x, area.y, area.right() - x, area.height),
@@ -329,14 +337,18 @@ impl Painter {
         );
     }
 
-    /// A message at the bottom of the window, over the browser.
-    pub fn notice(&mut self, layout: &Layout, message: &str) {
+    /// A message at the bottom of the window, over the browser; with the touch layout,
+    /// whose transport is there, under the top bar unless the settings are open.
+    pub fn notice(&mut self, layout: &Layout, message: &str, settings: bool) {
         self.popup(|p| {
             let w = (layout.width * 0.6).min(p.px(720.0));
             let h = p.px(34.0);
             let area = Area::new(
                 (layout.width - w) / 2.0,
-                layout.height - h - p.px(18.0),
+                match layout.touch.is_some() && !settings {
+                    true => layout.waveforms[0].y + p.px(8.0),
+                    false => layout.height - h - p.px(18.0),
+                },
                 w,
                 h,
             );

@@ -21,8 +21,8 @@ pub enum Grab {
     Slider {
         slider: Slider,
         drag: Drag,
-        /// Pointer height and the control's value when grabbed (for knobs).
-        from_y: f32,
+        /// Where the pointer was and the control's value when grabbed.
+        from: (f32, f32),
         from_unit: f32,
     },
     Overview {
@@ -36,6 +36,15 @@ pub enum Grab {
         from: (f32, f32),
         dragging: bool,
     },
+    /// The track list (or the sidebar), scrolled by a finger: where the next row counts
+    /// from.
+    List { from_y: f32, side: bool },
+    /// A finger on a line of the sidebar, which lifting it picks.
+    Side { control: Control, from_y: f32 },
+    /// One of two fingers zooming a waveform: how far apart they were, and the zoom.
+    Pinch { from_span: f32, from_zoom: f64 },
+    /// The settings, scrolled by a finger.
+    Settings { from_y: f32 },
     Waveform {
         deck: DeckId,
         frames_per_pixel: f64,
@@ -56,7 +65,7 @@ impl Grab {
             (Grab::Overview { deck, .. }, Control::Overview(other, _)) => deck == other,
             (Grab::Waveform { deck, .. }, Control::Waveform(other, _)) => deck == other,
             // One track is dragged at a time.
-            (Grab::Row { .. }, Control::BrowserRow(_)) => true,
+            (Grab::Row { .. } | Grab::List { .. }, Control::BrowserRow(_)) => true,
             _ => false,
         }
     }
@@ -67,6 +76,7 @@ struct Held {
     pointer: PointerId,
     /// Where the pointer is now.
     at: (f32, f32),
+    since: Instant,
     grab: Grab,
 }
 
@@ -80,7 +90,12 @@ impl Grabs {
     /// `pointer` takes hold of something, instead of what it held.
     pub fn take(&mut self, pointer: PointerId, at: (f32, f32), grab: Grab) {
         self.held.retain(|h| h.pointer != pointer);
-        self.held.push(Held { pointer, at, grab });
+        self.held.push(Held {
+            pointer,
+            at,
+            since: Instant::now(),
+            grab,
+        });
     }
 
     /// Some pointer already has `control`.
@@ -91,6 +106,30 @@ impl Grabs {
     pub fn get(&self, pointer: PointerId) -> Option<Grab> {
         let held = self.held.iter().find(|h| h.pointer == pointer)?;
         Some(held.grab)
+    }
+
+    /// Where `pointer` is, if it holds something.
+    pub fn at(&self, pointer: PointerId) -> Option<(f32, f32)> {
+        let held = self.held.iter().find(|h| h.pointer == pointer)?;
+        Some(held.at)
+    }
+
+    /// The finger on `deck`'s waveform.
+    pub fn waveform_finger(&self, deck: DeckId) -> Option<PointerId> {
+        self.held.iter().find_map(|h| match (h.pointer, h.grab) {
+            (PointerId::Touch(_), Grab::Waveform { deck: d, .. }) if d == deck => Some(h.pointer),
+            _ => None,
+        })
+    }
+
+    /// Where the two fingers zooming are.
+    pub fn pinching(&self) -> Option<((f32, f32), (f32, f32))> {
+        let mut fingers = self
+            .held
+            .iter()
+            .filter(|h| matches!(h.grab, Grab::Pinch { .. }))
+            .map(|h| h.at);
+        Some((fingers.next()?, fingers.next()?))
     }
 
     /// `pointer` moved. Returns whether it holds anything.
@@ -148,6 +187,21 @@ impl Grabs {
             }
         }
         due
+    }
+
+    /// A finger that has rested on a track for `time`, and where.
+    pub fn long_pressed(&self, time: std::time::Duration) -> Option<(PointerId, (f32, f32))> {
+        self.held.iter().find_map(|h| match (h.pointer, h.grab) {
+            (
+                PointerId::Touch(_),
+                Grab::Row {
+                    from,
+                    dragging: false,
+                    ..
+                },
+            ) if h.since.elapsed() >= time => Some((h.pointer, from)),
+            _ => None,
+        })
     }
 
     /// The track being dragged from the browser, and where it is.
@@ -220,7 +274,7 @@ mod tests {
         Grab::Slider {
             slider: Slider::Fader(deck),
             drag: Drag::Knob,
-            from_y: 0.0,
+            from: (0.0, 0.0),
             from_unit: 0.0,
         }
     }
@@ -317,5 +371,13 @@ mod tests {
         assert!(!grabs.moved(TWO, (50.0, 60.0)));
         assert_eq!(grabs.dragged_track(), Some((7, (5.0, 6.0))));
         assert!(grabs.holds(Control::BrowserRow(3)));
+        // Only a finger at rest is a long press.
+        assert_eq!(grabs.long_pressed(Duration::ZERO), None);
+        grabs.set(ONE, row(false));
+        assert_eq!(grabs.long_pressed(Duration::ZERO), Some((ONE, AT)));
+        assert_eq!(grabs.long_pressed(Duration::from_secs(60)), None);
+        grabs.release(ONE);
+        grabs.take(PointerId::Mouse, AT, row(false));
+        assert_eq!(grabs.long_pressed(Duration::ZERO), None);
     }
 }

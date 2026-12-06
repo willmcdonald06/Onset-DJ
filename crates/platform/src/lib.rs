@@ -6,6 +6,15 @@
 //!
 //! Not RT-safe.
 
+mod container;
+mod shell;
+
+pub use container::relocate;
+pub use shell::{
+    Shell, gpu_work, keyboard_height, set_background, set_keyboard_height, set_picked_folders,
+    set_shell, shell, wait_for_gpu_work,
+};
+
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -116,7 +125,8 @@ pub const SEPARATORS: &str = match cfg!(windows) {
     false => "/",
 };
 
-/// Mounted removable drives (USB sticks, SD cards).
+/// Mounted removable drives (USB sticks, SD cards). On iOS, the folders the user picked,
+/// which is the only way to one.
 pub fn removable_drives() -> Vec<PathBuf> {
     let mut drives = drives();
     drives.sort();
@@ -158,7 +168,10 @@ fn drives() -> Vec<PathBuf> {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn drives() -> Vec<PathBuf> {
-    Vec::new()
+    // Those that are there: a USB drive may be unplugged.
+    let mut drives = shell::picked_folders();
+    drives.retain(|path| path.is_dir());
+    drives
 }
 
 /// How far to lower a background thread's priority.
@@ -170,8 +183,7 @@ pub enum Priority {
     Lowest,
 }
 
-/// Lower this thread's priority (Linux, Android and Windows; does nothing elsewhere). Returns
-/// whether it could be.
+/// Lower this thread's priority. Returns whether it could be.
 pub fn lower_thread_priority(priority: Priority) -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -189,7 +201,23 @@ pub fn lower_thread_priority(priority: Priority) -> bool {
     {
         windows::lower_thread_priority(priority)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
+    #[cfg(target_vendor = "apple")]
+    {
+        // Not QOS_CLASS_BACKGROUND for the lowest: it is kept to the slow cores, with slow
+        // disk access, and stems a deck waits for would never come.
+        let class = match priority {
+            Priority::Low => apple::QOS_CLASS_USER_INITIATED,
+            Priority::Lowest => apple::QOS_CLASS_UTILITY,
+        };
+        // SAFETY: acts on this thread; no memory is passed.
+        unsafe { apple::pthread_set_qos_class_self_np(class, 0) == 0 }
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        windows
+    )))]
     {
         let _ = priority;
         true
@@ -197,13 +225,31 @@ pub fn lower_thread_priority(priority: Priority) -> bool {
 }
 
 /// The command that opens a folder in the file manager.
-pub const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
+const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
     "open"
 } else if cfg!(windows) {
     "explorer"
 } else {
     "xdg-open"
 };
+
+/// Open the file manager on `folder`.
+pub fn show_folder(folder: &Path) -> Result<(), String> {
+    if cfg!(any(target_os = "ios", target_os = "android")) {
+        return match shell() {
+            Some(shell) if (shell.show_folder)(folder) => Ok(()),
+            _ => Err("this folder can't be shown here".to_string()),
+        };
+    }
+    std::process::Command::new(FILE_MANAGER)
+        .arg(folder)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("can't run {FILE_MANAGER}: {err}"))
+}
 
 /// A moment in the user's time zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,6 +300,19 @@ pub fn local_time(unix: i64) -> Option<LocalTime> {
 pub fn attach_console() {
     #[cfg(windows)]
     windows::attach_console();
+}
+
+/// From pthread/qos.h and sys/qos.h, which `libc` doesn't have.
+#[cfg(target_vendor = "apple")]
+mod apple {
+    use std::ffi::{c_int, c_uint};
+
+    pub const QOS_CLASS_USER_INITIATED: c_uint = 0x19;
+    pub const QOS_CLASS_UTILITY: c_uint = 0x11;
+
+    unsafe extern "C" {
+        pub fn pthread_set_qos_class_self_np(class: c_uint, relative: c_int) -> c_int;
+    }
 }
 
 #[cfg(windows)]

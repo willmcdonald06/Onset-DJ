@@ -1,0 +1,5 @@
+// Copy to Signing.xcconfig (which git ignores) to run on a device.
+// The team ID is in Xcode > Settings > Accounts, or on developer.apple.com.
+DEVELOPMENT_TEAM = XXXXXXXXXX
+// A free account needs a bundle identifier of its own:
+// PRODUCT_BUNDLE_IDENTIFIER = com.example.OnsetDJ

@@ -309,13 +309,20 @@ fn start_audio(audio: &dj_audio_io::AudioSettings, settings: &Settings) -> anyho
 
 /// Start audio as the settings ask. If that can't be done (the saved device is unplugged
 /// or busy, or can't run at the saved rate), fall back to the system default rather than
-/// refuse to start, and say so. A device named on the command line must work.
+/// refuse to start, and say so. With no device at all the app starts without sound, and
+/// the output keeps trying. A device named on the command line must work.
 fn start_audio_or_fall_back(
     cli: &Cli,
     settings: &Settings,
     notices: &mut Vec<String>,
 ) -> anyhow::Result<Audio> {
     let wanted = settings.audio(cli.channels);
+    if cfg!(target_os = "ios") {
+        // Not before the app is up and in front: until then the system may not answer.
+        let mut audio = audio_without_device(&wanted, settings)?;
+        audio.output = audio.output.open_soon();
+        return Ok(audio);
+    }
     let first = match start_audio(&wanted, settings) {
         Ok(audio) => return Ok(audio),
         Err(err) => err,
@@ -342,7 +349,36 @@ fn start_audio_or_fall_back(
             Err(err) => tracing::warn!("{err:#}"),
         }
     }
-    Err(first)
+    tracing::error!("no audio: {first:#}");
+    notices.push(format!(
+        "No sound: {}. Trying again every few seconds; or pick an output in the settings (U).",
+        first.root_cause()
+    ));
+    audio_without_device(&wanted, settings)
+}
+
+/// Audio with everything but a device. The output opens one when it can.
+fn audio_without_device(
+    audio: &dj_audio_io::AudioSettings,
+    settings: &Settings,
+) -> anyhow::Result<Audio> {
+    let mut config = dj_engine::EngineConfig::new(audio.sample_rate, 2);
+    config.key_lock = settings.key_lock;
+    let EngineParts {
+        engine,
+        ui,
+        control,
+        tracks,
+        recording,
+    } = Engine::new(config);
+    let loader = Loader::spawn(audio.sample_rate, tracks).context("starting loader thread")?;
+    Ok(Audio {
+        output: AudioOutput::without_device(audio, settings.output_mode, engine),
+        handle: ui,
+        control,
+        loader,
+        recording,
+    })
 }
 
 /// Open the audio device, start the engine and loader, and queue the startup files.

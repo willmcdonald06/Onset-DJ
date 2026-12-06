@@ -52,3 +52,8 @@ __pycache__/
 *~
 .DS_Store
 Thumbs.db
+
+# Xcode: the signing team and per-user state
+/packaging/ios/Signing.xcconfig
+/packaging/ios/build/
+xcuserdata/

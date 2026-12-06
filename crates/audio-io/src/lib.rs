@@ -18,8 +18,10 @@
 //! Everything else in this crate (device enumeration, opening, stopping) is **not**
 //! RT-safe and runs on the main thread.
 
+mod session;
 mod stats;
 
+pub use session::SPEAKERS;
 pub use stats::{CallbackStats, HISTOGRAM_BUCKETS, StatsSnapshot};
 
 use std::sync::Arc;
@@ -50,6 +52,8 @@ pub enum AudioError {
     Restart,
     #[error("per-deck outputs need a device with 4 outputs; {device:?} has {channels}")]
     NeedsFourChannels { device: String, channels: usize },
+    #[error("the system won't let the app play now ({0})")]
+    Session(String),
     #[error("{0}; the audio stream couldn't be restarted, so there is no sound")]
     Lost(Box<AudioError>),
 }
@@ -67,6 +71,8 @@ pub enum Rescue {
     BufferGrown { from: u32, to: u32 },
     /// The device went away (unplugged, say), so the engine moved to this one.
     Moved { device: String },
+    /// There was no sound, and now there is, on this device.
+    Back { device: String },
 }
 
 /// The callback not having run for this many checks means the stream is dead.
@@ -98,6 +104,9 @@ impl Default for AudioSettings {
 
 /// Names of all output devices on the default host.
 pub fn output_device_names() -> Result<Vec<String>, AudioError> {
+    if cfg!(target_os = "ios") {
+        return Ok(vec![SPEAKERS.to_string()]);
+    }
     let host = cpal::default_host();
     let names = host.output_devices()?.map(|d| d.to_string()).collect();
     Ok(names)
@@ -109,6 +118,8 @@ pub struct OpenDevice {
     settings: AudioSettings,
     device: cpal::Device,
     device_name: String,
+    /// Where the system sent the sound at the time, if that's its choice.
+    route: Option<session::Route>,
     stream_config: cpal::StreamConfig,
     sample_format: SampleFormat,
     /// Whether `stream_config.buffer_size` is a fixed request we may retry without.
@@ -118,9 +129,14 @@ pub struct OpenDevice {
 impl OpenDevice {
     /// Pick a device and stream configuration matching `settings` as closely as possible.
     pub fn open(settings: &AudioSettings) -> Result<Self, AudioError> {
+        session::activate(settings)?;
         let host = cpal::default_host();
         let device = find_device(&host, settings.device.as_deref())?;
-        let device_name = device.to_string();
+        let route = session::route();
+        let device_name = match &route {
+            Some(route) => route.name.clone(),
+            None => device.to_string(),
+        };
 
         let chosen =
             choose_config(&device, settings).ok_or_else(|| AudioError::NoSupportedConfig {
@@ -142,6 +158,7 @@ impl OpenDevice {
             settings: settings.clone(),
             device,
             device_name,
+            route,
             stream_config: cpal::StreamConfig {
                 channels: chosen.channels,
                 sample_rate: settings.sample_rate,
@@ -184,9 +201,12 @@ impl OpenDevice {
         let running = self.run(&mut Some(engine), &stats)?;
         Ok(AudioOutput {
             mode,
-            open: self,
+            wanted: self.settings.clone(),
+            open: Some(self),
             running: Some(running),
             parked: None,
+            said: false,
+            first: false,
             stats,
             watchdog: Watchdog::new(),
         })
@@ -307,6 +327,8 @@ struct Watchdog {
     last_callbacks: u64,
     /// Checks in a row the callback hasn't run between.
     stalled: u32,
+    /// Don't wait for the next check.
+    due: bool,
 }
 
 impl Watchdog {
@@ -316,32 +338,70 @@ impl Watchdog {
             last_xruns: 0,
             last_callbacks: 0,
             stalled: 0,
+            due: false,
         }
     }
 }
 
 /// A running output stream. Dropping it stops audio.
 pub struct AudioOutput {
-    open: OpenDevice,
+    /// What to open, whatever is open now. The sample rate is the engine's.
+    wanted: AudioSettings,
+    /// `None` until a device has been opened.
+    open: Option<OpenDevice>,
     mode: OutputMode,
     running: Option<Running>,
     /// The engine, while no stream could be opened for it.
     parked: Option<Engine>,
+    /// The watchdog has said that there is no sound.
+    said: bool,
+    /// Nothing has been opened yet, or tried: there is no sound to miss.
+    first: bool,
     stats: Arc<CallbackStats>,
     watchdog: Watchdog,
 }
 
 impl AudioOutput {
+    /// An output without a device, when none could be opened. The watchdog keeps trying
+    /// to open what `settings` ask for, at the engine's sample rate.
+    pub fn without_device(settings: &AudioSettings, mode: OutputMode, engine: Engine) -> Self {
+        Self {
+            wanted: AudioSettings {
+                sample_rate: engine.config().sample_rate,
+                ..settings.clone()
+            },
+            open: None,
+            mode,
+            running: None,
+            parked: Some(engine),
+            // Whoever made this knows.
+            said: true,
+            first: false,
+            stats: Arc::new(CallbackStats::new()),
+            watchdog: Watchdog::new(),
+        }
+    }
+
+    /// Open the device when the watchdog is first called, rather than when it's due. It's
+    /// the first try, so nothing is said if it works.
+    pub fn open_soon(mut self) -> Self {
+        self.said = false;
+        self.first = true;
+        self.watchdog.stalled = STALLED_CHECKS;
+        self.watchdog.due = true;
+        self
+    }
+
+    /// Whether a stream is running. Without one, controls work but nothing plays.
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
     pub fn device_name(&self) -> &str {
-        &self.open.device_name
-    }
-
-    pub fn stream_config(&self) -> cpal::StreamConfig {
-        self.open.stream_config
-    }
-
-    pub fn sample_format(&self) -> SampleFormat {
-        self.open.sample_format
+        match &self.open {
+            Some(open) => &open.device_name,
+            None => "no device",
+        }
     }
 
     /// Shared callback statistics (xruns, callback durations) for the debug overlay.
@@ -355,7 +415,11 @@ impl AudioOutput {
     /// does whenever another program asks for higher latency), and that sounds like
     /// crackling and slowed playback.
     pub fn watchdog(&mut self) -> Option<Result<Rescue, AudioError>> {
-        if self.watchdog.last_check.elapsed() < WATCHDOG_INTERVAL {
+        if let Some(engine) = self.parked.as_mut() {
+            // Take what the controls and the loader sent, without playing anything.
+            engine.process(&mut [], 0);
+        }
+        if !self.watchdog.due && self.watchdog.last_check.elapsed() < WATCHDOG_INTERVAL {
             return None;
         }
         let stats = self.stats.snapshot();
@@ -369,15 +433,27 @@ impl AudioOutput {
             last_xruns: stats.xruns,
             last_callbacks: stats.callbacks,
             stalled,
+            due: false,
         };
-        if self.stats.take_lost() || stalled >= STALLED_CHECKS {
+        if self.stats.take_lost() || self.rerouted() || stalled >= STALLED_CHECKS {
             self.watchdog.stalled = 0;
-            return Some(self.recover());
+            let result = self.recover();
+            // It's tried again and again, and the user told once.
+            let told = std::mem::replace(&mut self.said, result.is_err());
+            let first = std::mem::take(&mut self.first);
+            return match result {
+                Ok(Rescue::Back { device }) if first => {
+                    tracing::info!("audio: {device}, {} ch", self.channels());
+                    None
+                }
+                Err(err) if told => {
+                    tracing::debug!("still no audio: {err}");
+                    None
+                }
+                result => Some(result),
+            };
         }
-        let current = match self.open.stream_config.buffer_size {
-            cpal::BufferSize::Fixed(frames) => frames,
-            cpal::BufferSize::Default => stats.last_frames as u32,
-        };
+        let current = self.buffer_frames().unwrap_or(stats.last_frames as u32);
         if new_xruns <= WATCHDOG_XRUNS || current >= MAX_WATCHDOG_BUFFER || current == 0 {
             return None;
         }
@@ -390,8 +466,18 @@ impl AudioOutput {
         Some(result)
     }
 
-    /// Don't judge a new stream by the old one's xruns.
+    /// The system sends the sound somewhere else than when the stream was opened. The
+    /// stream goes along, but not to outputs it wasn't opened with.
+    fn rerouted(&self) -> bool {
+        match (self.open.as_ref(), session::route()) {
+            (Some(open), Some(now)) if self.running.is_some() => open.route != Some(now),
+            _ => false,
+        }
+    }
+
+    /// Don't judge a new stream by the old one's xruns, or its end.
     fn reset_watchdog(&mut self) {
+        self.stats.take_lost();
         self.watchdog = Watchdog::new();
         self.watchdog.last_xruns = self.stats.snapshot().xruns;
     }
@@ -399,9 +485,12 @@ impl AudioOutput {
     /// The stream died: reopen the same device if it's there, else the system default.
     /// The engine keeps its state. On failure it waits for the next try.
     fn recover(&mut self) -> Result<Rescue, AudioError> {
-        tracing::warn!("the audio stream on {} stopped", self.open.device_name);
+        let was_parked = self.parked.is_some();
+        if !was_parked {
+            tracing::warn!("the audio stream on {} stopped", self.device_name());
+        }
         let mut engine = Some(self.salvage_engine()?);
-        let wanted = self.open.settings.clone();
+        let wanted = self.wanted.clone();
         let fallback = AudioSettings {
             device: None,
             channels: None,
@@ -409,7 +498,7 @@ impl AudioOutput {
             ..wanted.clone()
         };
         let mut last = AudioError::NoDevice;
-        for settings in [wanted.clone(), fallback] {
+        for settings in [wanted, fallback] {
             let mut open = match OpenDevice::open(&settings) {
                 Ok(open) => open,
                 Err(err) => {
@@ -425,13 +514,15 @@ impl AudioOutput {
             }
             match open.run(&mut engine, &self.stats) {
                 Ok(running) => {
-                    // Keep wanting the device asked for, in case this one goes too.
-                    open.settings = wanted;
+                    // `wanted` stays what was asked for, in case this device goes too.
                     let device = open.device_name.clone();
-                    self.open = open;
+                    self.open = Some(open);
                     self.running = Some(running);
                     self.reset_watchdog();
-                    return Ok(Rescue::Moved { device });
+                    return match was_parked {
+                        true => Ok(Rescue::Back { device }),
+                        false => Ok(Rescue::Moved { device }),
+                    };
                 }
                 Err(err) => last = err,
             }
@@ -460,18 +551,18 @@ impl AudioOutput {
 
     /// The fixed period size in use, or `None` when the device picks it.
     pub fn buffer_frames(&self) -> Option<u32> {
-        match self.open.stream_config.buffer_size {
+        match self.open.as_ref()?.stream_config.buffer_size {
             cpal::BufferSize::Fixed(frames) => Some(frames),
             cpal::BufferSize::Default => None,
         }
     }
 
     pub fn channels(&self) -> usize {
-        self.open.channels()
+        self.open.as_ref().map_or(2, OpenDevice::channels)
     }
 
     pub fn sample_rate(&self) -> u32 {
-        self.open.sample_rate()
+        self.wanted.sample_rate
     }
 
     /// The output mode the engine is routed for.
@@ -482,9 +573,13 @@ impl AudioOutput {
     /// Reopen the stream with a `frames` buffer, keeping the engine and its state.
     pub fn restart_with_buffer(&mut self, frames: u32) -> Result<(), AudioError> {
         let mut engine = Some(self.take_engine()?);
-        self.open.stream_config.buffer_size = cpal::BufferSize::Fixed(frames);
-        self.open.fixed_buffer = true;
-        match self.open.run(&mut engine, &self.stats) {
+        let Some(open) = self.open.as_mut() else {
+            self.parked = engine;
+            return Err(AudioError::NoDevice);
+        };
+        open.stream_config.buffer_size = cpal::BufferSize::Fixed(frames);
+        open.fixed_buffer = true;
+        match open.run(&mut engine, &self.stats) {
             Ok(running) => {
                 self.running = Some(running);
                 Ok(())
@@ -505,6 +600,9 @@ impl AudioOutput {
         settings: &AudioSettings,
         mode: OutputMode,
     ) -> Result<(), AudioError> {
+        if cfg!(target_os = "ios") {
+            return self.reroute(settings, mode);
+        }
         // Choosing a config doesn't touch the running stream.
         let mut open = OpenDevice::open(settings)?;
         let routing = OutputRouting::for_mode(mode, open.channels()).ok_or_else(|| {
@@ -525,21 +623,27 @@ impl AudioOutput {
                     open.channels(),
                     open.stream_config.buffer_size
                 );
-                self.open = open;
+                self.open = Some(open);
+                self.wanted = settings.clone();
                 self.mode = mode;
                 self.running = Some(running);
+                self.said = false;
                 self.reset_watchdog();
                 Ok(())
             }
             Err(err) => {
                 tracing::warn!(
                     "can't switch audio ({err}); going back to {}",
-                    self.open.device_name
+                    self.device_name()
                 );
                 if let Some(engine) = engine.as_mut() {
                     engine.set_routing(old_routing);
                 }
-                match self.open.run(&mut engine, &self.stats) {
+                let back = match self.open.as_mut() {
+                    Some(old) => old.run(&mut engine, &self.stats),
+                    None => Err(AudioError::NoDevice),
+                };
+                match back {
                     Ok(running) => {
                         self.running = Some(running);
                         Err(err)
@@ -551,6 +655,52 @@ impl AudioOutput {
                 }
             }
         }
+    }
+
+    /// [`Self::reconfigure`] where there is one device, and opening it anew may end the
+    /// stream that's running.
+    fn reroute(&mut self, settings: &AudioSettings, mode: OutputMode) -> Result<(), AudioError> {
+        let mut engine = Some(self.salvage_engine()?);
+        let result = self.open_for(settings, mode, &mut engine);
+        match &result {
+            Ok(()) => {
+                self.wanted = settings.clone();
+                self.mode = mode;
+                self.said = false;
+                self.reset_watchdog();
+            }
+            Err(err) => {
+                tracing::warn!("can't switch audio ({err}); going back");
+                // The watchdog opens what was wanted before.
+                self.parked = engine;
+                self.said = false;
+                self.first = true;
+                self.watchdog.stalled = STALLED_CHECKS;
+                self.watchdog.due = true;
+            }
+        }
+        result
+    }
+
+    fn open_for(
+        &mut self,
+        settings: &AudioSettings,
+        mode: OutputMode,
+        engine: &mut Option<Engine>,
+    ) -> Result<(), AudioError> {
+        let mut open = OpenDevice::open(settings)?;
+        let routing = OutputRouting::for_mode(mode, open.channels()).ok_or_else(|| {
+            AudioError::NeedsFourChannels {
+                device: open.device_name.clone(),
+                channels: open.channels(),
+            }
+        })?;
+        if let Some(engine) = engine.as_mut() {
+            engine.set_routing(routing);
+        }
+        self.running = Some(open.run(engine, &self.stats)?);
+        self.open = Some(open);
+        Ok(())
     }
 
     /// Stop the stream and get the engine back from the callback.
@@ -706,6 +856,10 @@ fn no_alloc<R>(f: impl FnOnce() -> R) -> R {
 }
 
 fn find_device(host: &cpal::Host, wanted: Option<&str>) -> Result<cpal::Device, AudioError> {
+    if cfg!(target_os = "ios") {
+        // The session has been told where.
+        return host.default_output_device().ok_or(AudioError::NoDevice);
+    }
     match wanted {
         None => host.default_output_device().ok_or(AudioError::NoDevice),
         Some(wanted) => {
@@ -727,7 +881,12 @@ struct ChosenConfig {
 fn choose_config(device: &cpal::Device, settings: &AudioSettings) -> Option<ChosenConfig> {
     let ranges = device.supported_output_configs().ok()?;
     ranges
-        .filter(|r| (r.min_sample_rate()..=r.max_sample_rate()).contains(&settings.sample_rate))
+        .filter(|r| {
+            // iOS converts to whatever rate the hardware has at the time, and the list
+            // only has that one.
+            cfg!(target_os = "ios")
+                || (r.min_sample_rate()..=r.max_sample_rate()).contains(&settings.sample_rate)
+        })
         .filter_map(|r| {
             let format_rank = format_rank(r.sample_format())?;
             let channel_rank = channel_rank(r.channels(), settings.channels)?;
@@ -781,6 +940,21 @@ mod tests {
         assert!(channel_rank(4, None) < channel_rank(2, None));
         assert!(channel_rank(2, None) < channel_rank(8, None));
         assert!(channel_rank(8, None) < channel_rank(1, None));
+    }
+
+    #[test]
+    fn without_a_device_the_engine_still_takes_commands() {
+        let dj_engine::EngineParts { engine, mut ui, .. } =
+            Engine::new(EngineConfig::new(48_000, 2));
+        let mut audio =
+            AudioOutput::without_device(&AudioSettings::default(), OutputMode::InternalMix, engine);
+        assert!(!audio.is_running());
+        assert_eq!((audio.sample_rate(), audio.channels()), (48_000, 2));
+        let before = ui.snapshot().quantize;
+        ui.send(dj_engine::Command::SetQuantize(!before)).unwrap();
+        // The first second only looks after the commands.
+        assert!(audio.watchdog().is_none());
+        assert_ne!(ui.snapshot().quantize, before);
     }
 
     #[test]

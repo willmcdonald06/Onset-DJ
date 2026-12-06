@@ -78,6 +78,8 @@ impl Painter {
         let Some(analysis) = analysis else {
             let message = match d.track {
                 Some(_) => "Analysing…",
+                // The deck says how, and there's nothing to drop.
+                None if self.touch => "Empty",
                 None => "Empty: load a track from the browser, or drop a file here",
             };
             // Beside the deck letter, clear of the centre line and the playhead.
@@ -540,7 +542,8 @@ impl Painter {
                         // On to the middle of the transient strip.
                         let (left, right) = (area.x.min(grid_to), area.right().max(grid_to));
                         self.overlay(Rect::new(left, y - h / 2.0, right - left, h, th().bar_line));
-                        if beat >= 0 {
+                        // Not over what is above the lane.
+                        if beat >= 0 && y - self.px(14.0) >= area.y {
                             let label = Area::new(
                                 area.right() - self.px(30.0),
                                 y - self.px(14.0),

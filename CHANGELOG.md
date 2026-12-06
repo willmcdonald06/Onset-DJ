@@ -3,6 +3,13 @@
 ## 0.2.0 (unreleased)
 
 - Windows support.
+- iPhone and iPad (in development), with a layout for touch: large controls, the library
+  over the decks when asked for, faders that don't jump, pinch to zoom. It can be picked on
+  other touch screens too. With a controller connected it shows larger waveforms instead of
+  the controls, and the browse knob opens and closes the library. Phones have
+  layouts of their own for both. The sound can stay on the built-in speakers with a controller
+  plugged in.
+- Without an audio device the app starts anyway, says so, and keeps trying to open one.
 - The Python analyzer is gone: nothing needs Python any more. Sidecars (`.dj.json`) are
   still read.
 - After a crash or power cut, the decks and mixer come back where they were, paused.
@@ -17,6 +24,8 @@
 - Hot cues have names and colours: right-click a set pad.
 - Import cues, loops and crates from Serato (Settings → Library).
 - Pioneer DDJ-FLX4 (beta).
+- Fixed: the DDJ-FLX4's 4BEAT/EXIT button did nothing until a loop had been set. It starts and
+  leaves a 4-beat loop; with SHIFT it brings the last loop back.
 - A crossfader.
 - Apple Lossless (ALAC) files.
 - Fixed: ← and → on the Music folders setting removed a folder.

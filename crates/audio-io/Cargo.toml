@@ -22,5 +22,11 @@ assert_no_alloc.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 
+# The audio session.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2.workspace = true
+objc2-avf-audio.workspace = true
+objc2-foundation.workspace = true
+
 [lints]
 workspace = true

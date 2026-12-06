@@ -1,0 +1,25 @@
+[package]
+name = "dj-ios"
+description = "The DJ application for iPhone and iPad: what the Xcode project links."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "dj_ios"
+crate-type = ["staticlib"]
+
+[target.'cfg(target_os = "ios")'.dependencies]
+dj-app.workspace = true
+dj-platform.workspace = true
+dj-ui.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

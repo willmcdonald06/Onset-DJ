@@ -243,7 +243,9 @@ impl Cli {
                 "--layout" => {
                     let text = value(&mut args, &arg)?;
                     let mode = crate::settings::parse_display_mode(&text).with_context(|| {
-                        format!("--layout takes classic, vertical, browse or four, not {text:?}")
+                        format!(
+                            "--layout takes classic, vertical, browse, four or touch, not {text:?}"
+                        )
                     })?;
                     cli.overrides.display_mode = Some(mode);
                 }
@@ -364,7 +366,7 @@ OPTIONS:
                        catppuccin, everforest, nord...) or a file in themes/
                        next to the settings file
   --layout MODE        Screen layout for this run: classic, vertical, browse or
-                       four (4 decks)
+                       four (4 decks), or touch
   --write-theme NAME   Write themes/NAME.toml (every colour, from the current
                        built-in theme) to edit, then exit. Saved edits show at once
   --recordings DIR     Where REC saves the main output (24-bit WAV). Default:

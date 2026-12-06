@@ -1,0 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Will McDonald
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+PRODUCT_NAME = Onset DJ
+PRODUCT_BUNDLE_IDENTIFIER = io.github.willmcdonald06.OnsetDJ
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+
+// Your signing team, kept out of the repository. Copy Signing.xcconfig.example.
+#include? "Signing.xcconfig"

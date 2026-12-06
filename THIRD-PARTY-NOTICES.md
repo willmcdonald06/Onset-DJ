@@ -137,20 +137,29 @@ SQLite, which is also included, is in the public domain.
 | objc2 0.6.5 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-app-kit 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-audio-toolbox 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| objc2-avf-audio 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| objc2-cloud-kit 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
+| objc2-contacts 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-audio 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-audio-types 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-data 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-foundation 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-graphics 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-core-image 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
+| objc2-core-location 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-encode 4.1.0 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-foundation 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-foundation 0.3.2 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-io-surface 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| objc2-link-presentation 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-metal 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-metal 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | objc2-quartz-core 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
 | objc2-quartz-core 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| objc2-symbols 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
+| objc2-ui-kit 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
+| objc2-uniform-type-identifiers 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
+| objc2-user-notifications 0.2.2 | MIT | https://github.com/madsmtm/objc2 |
 | once_cell 1.21.4 | MIT OR Apache-2.0 | https://github.com/matklad/once_cell |
 | openssl-probe 0.2.2 | MIT OR Apache-2.0 | https://github.com/rustls/openssl-probe |
 | ordered-float 5.4.0 | MIT | https://github.com/reem/rust-ordered-float |
@@ -323,20 +332,29 @@ whose standard text appears below, applies, with copyright held by their authors
 - objc2 0.6.5 (MIT): Mads Marquart
 - objc2-app-kit 0.2.2 (MIT): its contributors
 - objc2-audio-toolbox 0.3.2 (Zlib OR Apache-2.0 OR MIT): its contributors
+- objc2-avf-audio 0.3.2 (Zlib OR Apache-2.0 OR MIT): its contributors
+- objc2-cloud-kit 0.2.2 (MIT): its contributors
+- objc2-contacts 0.2.2 (MIT): its contributors
 - objc2-core-audio 0.3.2 (Zlib OR Apache-2.0 OR MIT): its contributors
 - objc2-core-audio-types 0.3.2 (Zlib OR Apache-2.0 OR MIT): its contributors
 - objc2-core-data 0.2.2 (MIT): its contributors
 - objc2-core-foundation 0.3.2 (Zlib OR Apache-2.0 OR MIT): its contributors
 - objc2-core-graphics 0.3.2 (Zlib OR Apache-2.0 OR MIT): its contributors
 - objc2-core-image 0.2.2 (MIT): its contributors
+- objc2-core-location 0.2.2 (MIT): its contributors
 - objc2-encode 4.1.0 (MIT): Mads Marquart
 - objc2-foundation 0.2.2 (MIT): its contributors
 - objc2-foundation 0.3.2 (MIT): its contributors
 - objc2-io-surface 0.3.2 (Zlib OR Apache-2.0 OR MIT): its contributors
+- objc2-link-presentation 0.2.2 (MIT): its contributors
 - objc2-metal 0.2.2 (MIT): its contributors
 - objc2-metal 0.3.2 (Zlib OR Apache-2.0 OR MIT): its contributors
 - objc2-quartz-core 0.2.2 (MIT): its contributors
 - objc2-quartz-core 0.3.2 (Zlib OR Apache-2.0 OR MIT): its contributors
+- objc2-symbols 0.2.2 (MIT): its contributors
+- objc2-ui-kit 0.2.2 (MIT): its contributors
+- objc2-uniform-type-identifiers 0.2.2 (MIT): its contributors
+- objc2-user-notifications 0.2.2 (MIT): its contributors
 - profiling 1.0.18 (MIT OR Apache-2.0): Philip Degarmo
 - spirv 0.4.0+sdk-1.4.341.0 (Apache-2.0): Lei Zhang
 

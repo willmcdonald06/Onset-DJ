@@ -196,7 +196,39 @@ impl Library {
         enable_wal(&conn)?;
         let library = Self { conn };
         library.migrate(path)?;
+        library.relocate(dj_platform::relocate)?;
         Ok(library)
+    }
+
+    /// Give tracks the paths that `now` says they have now. Cues, ratings and playlists
+    /// stay with them.
+    fn relocate(&self, now: impl Fn(PathBuf) -> PathBuf) -> Result<(), LibraryError> {
+        let moved: Vec<(i64, String, String)> = {
+            let mut query = self.conn.prepare("SELECT id, path FROM tracks")?;
+            let rows = query.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+            let mut moved = Vec::new();
+            for row in rows {
+                let (id, old) = row?;
+                let new = now(PathBuf::from(&old)).to_string_lossy().into_owned();
+                if new != old {
+                    moved.push((id, old, new));
+                }
+            }
+            moved
+        };
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        for (id, old, new) in &moved {
+            // A track already known by its new path keeps it: it can't be there twice.
+            tx.execute(
+                "UPDATE OR IGNORE tracks SET path = ?2 WHERE id = ?1 AND path = ?3",
+                params![id, new, old],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Copy the whole library to `path`, which mustn't exist.
@@ -899,6 +931,27 @@ mod tests {
             .upsert_scanned(path, 1, 1, &TrackTags::default(), 0)
             .unwrap();
         library.track(path).unwrap().unwrap().id
+    }
+
+    #[test]
+    fn moved_tracks_keep_what_is_known_of_them() {
+        let mut library = Library::open_in_memory().unwrap();
+        let old = scanned(&mut library, "/old/a.mp3");
+        let other = scanned(&mut library, "/elsewhere/b.mp3");
+        let twice = scanned(&mut library, "/old/c.mp3");
+        scanned(&mut library, "/new/c.mp3");
+        let now = |path: PathBuf| match path.strip_prefix("/old") {
+            Ok(rest) => Path::new("/new").join(rest),
+            Err(_) => path,
+        };
+        library.relocate(now).unwrap();
+        let id = |path: &str| library.track(Path::new(path)).unwrap().map(|t| t.id);
+        assert_eq!(id("/new/a.mp3"), Some(old));
+        assert_eq!(id("/old/a.mp3"), None);
+        assert_eq!(id("/elsewhere/b.mp3"), Some(other));
+        // Two entries for one file: neither is lost.
+        assert_eq!(id("/old/c.mp3"), Some(twice));
+        assert!(id("/new/c.mp3").is_some());
     }
 
     #[test]

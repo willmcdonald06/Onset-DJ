@@ -444,6 +444,25 @@ mod tests {
     }
 
     #[test]
+    fn the_loop_buttons_do_what_they_say() {
+        let mut rig = Rig::flx4();
+        for (note, action) in [
+            (0x10, DeckAction::LoopIn),
+            (0x11, DeckAction::LoopOut),
+            // 4BEAT/EXIT, and with SHIFT.
+            (0x4D, DeckAction::AutoLoop { beats: 4.0 }),
+            (0x50, DeckAction::ReloopExit),
+            (0x51, DeckAction::LoopHalve),
+            (0x53, DeckAction::LoopDouble),
+        ] {
+            rig.send(&[0x90, note, 0x7F]).send(&[0x90, note, 0x00]);
+            assert_eq!(rig.taken(), [deck_a(action)], "{note:#x}");
+            rig.send(&[0x91, note, 0x7F]);
+            assert_eq!(rig.taken(), [Command::deck(DeckId::B, action)], "{note:#x}");
+        }
+    }
+
+    #[test]
     fn every_preset_is_valid_and_named() {
         for text in FILES {
             let preset = Preset::parse(text).unwrap();

@@ -6,6 +6,7 @@
 
 mod browser_view;
 mod chrome;
+mod controller_view;
 mod cue_view;
 mod deck_view;
 mod drop_view;
@@ -16,6 +17,9 @@ mod mixer_view;
 mod painter;
 mod settings_view;
 pub(crate) mod theme;
+mod touch;
+mod touch_layout;
+mod touch_view;
 mod waves;
 
 use std::path::PathBuf;
@@ -39,7 +43,7 @@ use crate::browser::{Browser, Column, Filter, MatchRef, track_key};
 use crate::library_worker::{LibraryWorker, WorkerEvent, to_library, trusted_grid};
 use crate::recorder::{self, RecordEvent, Recorder};
 use crate::session::{self, Session, SessionFile};
-use crate::settings::{BUFFER_CHOICES, DisplayMode, Settings, tempo_range_percent};
+use crate::settings::{BUFFER_CHOICES, DisplayMode, Settings, TouchView, tempo_range_percent};
 use crate::stem_model::{self, StemModel};
 use crate::stem_worker::Playhead;
 use crate::tracklist::{self, Tracklist};
@@ -52,6 +56,7 @@ use std::sync::mpsc;
 
 use browser_view::BrowserView;
 use chrome::TopBar;
+use controller_view::MenuButton;
 use cue_view::CueEditor;
 use deck_view::{DeckView, KeyDisplay};
 use drop_view::{DropDeck, FileDrop, FileHover};
@@ -63,6 +68,9 @@ use painter::Painter;
 use settings_view::{
     LearnAction, LearnBar, RowView, SettingRow, SettingsAction, SettingsTab, SettingsView,
 };
+use touch::{TouchAction, TouchState};
+use touch_layout::Opened;
+use touch_view::DeckTools;
 
 const SEEK_SECONDS: f32 = 4.0;
 /// Tempo change per Up/Down press: 0.02%, a CDJ's finest step. Holding the key glides.
@@ -338,6 +346,7 @@ pub struct Frontend {
     last_session_save: Instant,
     /// What to do to each deck once the track from the session before is loaded.
     restoring: [Option<session::Deck>; DECKS],
+    touch: TouchState,
 }
 
 /// How often the stem worker is told where the decks are.
@@ -431,6 +440,7 @@ impl Frontend {
             last_session: Session::default(),
             last_session_save: Instant::now(),
             restoring: Default::default(),
+            touch: TouchState::default(),
         };
         frontend.reload_browser();
         frontend.start_session();
@@ -569,7 +579,9 @@ impl Frontend {
     /// Stop scanning the music folder added last.
     fn remove_last_music_folder(&mut self) {
         let Some(folder) = self.settings.music_folders.last().cloned() else {
-            self.notify("Drop a folder on the window to add it.".to_string());
+            if !self.forget_folder() {
+                self.notify(format!("{}.", touch::ADDING_FOLDERS));
+            }
             return;
         };
         self.notify(format!("{} is no longer scanned.", tilde(&folder)));
@@ -609,6 +621,7 @@ impl Frontend {
             UiAction::Pfl(deck) => self.send(Command::channel(deck, ChannelControl::TogglePfl)),
             UiAction::Zoom(factor) => self.zoom(factor),
             UiAction::Select(deck) => self.selected = deck,
+            UiAction::HotCue(deck, slot) if self.edit_armed_cue(deck, slot) => {}
             UiAction::HotCue(deck, slot) => {
                 let pads = &mut self.decks[deck.index()].pads;
                 match std::mem::take(&mut pads.delete_armed) {
@@ -624,7 +637,10 @@ impl Frontend {
                 pads.mode = mode;
                 pads.delete_armed = false;
                 pads.mode_armed = false;
+                self.touch.edit_armed[deck.index()] = false;
+                self.touch.tools[deck.index()] = touch::DeckTool::Pads;
             }
+            UiAction::Touch(action) => self.touch_action(action),
             UiAction::LoadSelected(deck) => self.load_selected(deck),
             UiAction::Record => self.toggle_recording(),
             UiAction::Settings(action) => self.settings_action(action),
@@ -646,6 +662,7 @@ impl Frontend {
                     self.notify("Rescanning the library…".to_string());
                 }
             }
+            UiAction::AddFolder => self.pick_folder(),
             UiAction::Help => self.show_help = !self.show_help,
             UiAction::Fx(control) => self.send(Command::Fx(control)),
             UiAction::Grid(deck, edit) => self.edit_grid(deck, edit),
@@ -680,6 +697,7 @@ impl Frontend {
                 let pads = &mut self.decks[deck.index()].pads;
                 pads.delete_armed = !pads.delete_armed;
                 pads.mode_armed = false;
+                self.touch.edit_armed[deck.index()] = false;
             }
         }
     }
@@ -817,7 +835,7 @@ impl Frontend {
                 let paths = self.browser.rows().map(|t| t.path.clone()).collect();
                 self.analyse(paths, false);
             }
-            MenuItem::ShowFolder => show_in_folder(&path),
+            MenuItem::ShowFolder => self.show_in_folder(&path),
         }
     }
 
@@ -966,8 +984,19 @@ impl Frontend {
         else {
             return;
         };
-        // Two fingers on one control would fight over it: the first keeps it.
-        if self.grabs.holds(hit.control) {
+        // Two fingers on one control would fight over it: the first keeps it. (On a waveform
+        // they zoom.)
+        let zooms = match (pointer, hit.control) {
+            (PointerId::Touch(_), Control::Waveform(deck, _)) => {
+                self.grabs.waveform_finger(deck).is_some()
+            }
+            _ => false,
+        };
+        if self.grabs.holds(hit.control) && !zooms {
+            return;
+        }
+        if matches!(pointer, PointerId::Touch(_)) && self.finger_down(pointer, hit.control, (x, y))
+        {
             return;
         }
         let mut grab = None;
@@ -987,12 +1016,12 @@ impl Frontend {
                 let from_unit = slider.unit(&self.engine.snapshot());
                 match double {
                     true => self.send(slider.command(slider.default_unit())),
-                    false => self.drag_slider(slider, drag, from_unit, y, (x, y)),
+                    false => self.drag_slider(pointer, slider, drag, from_unit, (x, y), (x, y)),
                 }
                 grab = Some(Grab::Slider {
                     slider,
                     drag,
-                    from_y: y,
+                    from: (x, y),
                     from_unit,
                 });
             }
@@ -1011,50 +1040,15 @@ impl Frontend {
             }
             Control::BrowserList
             | Control::BrowserArea
+            | Control::Sidebar
             | Control::Pad(..)
             | Control::CueColor(_)
             | Control::CueDelete
             | Control::Menu(_)
             | Control::MenuBackground => {}
             Control::BrowserSort(column) => self.browser.sort_by(column),
-            Control::BrowserSource(index) => {
-                let filter = match index {
-                    0 => Filter::All,
-                    i => match self.browser.sources.get(i - 1) {
-                        Some(source) => Filter::Folder(source.path.clone()),
-                        None => Filter::All,
-                    },
-                };
-                self.finish_naming();
-                self.delete_armed = false;
-                self.browser.set_filter(filter);
-            }
-            Control::BrowserView(view) => {
-                self.finish_naming();
-                self.delete_armed = false;
-                match view {
-                    SideView::Matching => self.browser.set_filter(Filter::Matching),
-                    SideView::History => self.browser.set_filter(Filter::History),
-                    SideView::Session(i) => {
-                        if let Some(start) = self.browser.sessions.get(i).map(|s| s.start) {
-                            self.show_session(start);
-                        }
-                    }
-                }
-            }
-            Control::Collection(index) => {
-                if let Some(collection) = self.browser.collections.get(index).cloned() {
-                    if self
-                        .naming
-                        .as_ref()
-                        .is_some_and(|(id, _)| *id == collection.id)
-                    {
-                        return;
-                    }
-                    self.finish_naming();
-                    self.delete_armed = false;
-                    self.show_collection(collection.id, collection.kind);
-                }
+            Control::BrowserSource(_) | Control::BrowserView(_) | Control::Collection(_) => {
+                self.pick_source(hit.control);
             }
             Control::BrowserRow(row) => {
                 self.browser.search_focused = false;
@@ -1076,7 +1070,7 @@ impl Frontend {
                 }
             }
             Control::Waveform(deck, frames_per_pixel) => {
-                let vertical = self.settings.display_mode == DisplayMode::Vertical;
+                let vertical = self.touch.vertical;
                 grab = Some(Grab::Waveform {
                     deck,
                     frames_per_pixel,
@@ -1152,22 +1146,31 @@ impl Frontend {
                 track,
                 from,
                 dragging: false,
-            }) if (x - from.0).abs() + (y - from.1).abs() > DRAG_START => {
-                self.grabs.set(
-                    pointer,
-                    Grab::Row {
-                        track,
-                        from,
-                        dragging: true,
-                    },
-                );
+            }) if (x - from.0).abs() + (y - from.1).abs() > self.slop(pointer) => {
+                let grab = touch::row_moved(pointer, track, from, (x, y));
+                self.grabs.set(pointer, grab);
             }
+            Some(Grab::List { from_y, side }) => self.drag_list(pointer, from_y, side, y),
+            Some(Grab::Side { from_y, .. }) if (y - from_y).abs() > self.slop(pointer) => {
+                self.grabs.set(pointer, Grab::List { from_y, side: true });
+            }
+            Some(Grab::Pinch {
+                from_span,
+                from_zoom,
+            }) => self.pinch(from_span, from_zoom),
+            Some(Grab::Settings { from_y }) => self.drag_settings(pointer, from_y, y),
             Some(Grab::Slider {
                 slider,
                 drag,
-                from_y,
+                from,
                 from_unit,
-            }) => self.drag_slider(slider, drag, from_unit, from_y, (x, y)),
+            }) => {
+                // Two quick moves aren't a double click.
+                if (x - from.0).abs() + (y - from.1).abs() > self.slop(pointer) {
+                    self.last_slider_press = None;
+                }
+                self.drag_slider(pointer, slider, drag, from_unit, from, (x, y));
+            }
             Some(Grab::Overview { deck, area, length }) => self.scrub(deck, area, length, x),
             Some(Grab::Waveform {
                 deck,
@@ -1182,9 +1185,15 @@ impl Frontend {
                     true => (y, last_x - y),
                     false => (x, x - last_x),
                 };
-                if dx == 0.0 {
+                let finger = matches!(pointer, PointerId::Touch(_));
+                if dx == 0.0 || (finger && !moved && dx.abs() < self.slop(pointer)) {
                     return;
                 }
+                // The record is taken hold of where the finger has got to.
+                let dx = match finger && !moved {
+                    true => 0.0,
+                    false => dx,
+                };
                 // Like a hand on the record: the track moves with the pointer (left is
                 // forward), smoothly, at the speed it is dragged. The scratch starts
                 // with the first movement, so a click alone doesn't stop the track.
@@ -1290,6 +1299,7 @@ impl Frontend {
             Some(Grab::Waveform {
                 deck, moved: false, ..
             }) => self.selected = deck,
+            Some(grab) if matches!(pointer, PointerId::Touch(_)) => self.finger_up(grab),
             _ => {}
         }
         self.pointer_cancel(pointer);
@@ -1411,32 +1421,21 @@ impl Frontend {
         self.send(Command::deck(deck, DeckAction::JumpTo { frame }));
     }
 
-    /// Move a slider for the pointer: faders follow it, knobs turn by
-    /// how far it has moved since `from_y`, when the knob was at `from_unit`.
+    /// Move a slider for the pointer, which took hold of it at `from`, when it was at
+    /// `from_unit`.
     fn drag_slider(
         &mut self,
+        pointer: PointerId,
         slider: Slider,
         drag: Drag,
         from_unit: f32,
-        from_y: f32,
-        (x, y): (f32, f32),
+        from: (f32, f32),
+        at: (f32, f32),
     ) {
-        let mut unit = match drag {
-            Drag::Vertical {
-                inverted,
-                top,
-                travel,
-            } => {
-                let down = ((y - top) / travel.max(1.0)).clamp(0.0, 1.0);
-                match inverted {
-                    true => down,
-                    false => 1.0 - down,
-                }
-            }
-            Drag::Horizontal { left, travel } => (x - left) / travel.max(1.0),
-            Drag::Knob => from_unit + (from_y - y) / (KNOB_TRAVEL * self.scale),
-        };
-        unit = unit.clamp(0.0, 1.0);
+        if from == at && matches!(pointer, PointerId::Touch(_)) {
+            return;
+        }
+        let mut unit = touch::slider_unit(pointer, drag, from_unit, from, at, self.scale);
         // Centred controls snap to their detent.
         if slider.centred() && (unit - 0.5).abs() < CENTRE_SNAP {
             unit = 0.5;
@@ -2007,6 +2006,11 @@ impl Frontend {
                 let mode = step(&DisplayMode::ALL, &s.display_mode, by);
                 self.change_settings(|s| s.display_mode = mode);
             }
+            SettingRow::TouchView => {
+                let view = step(&TouchView::ALL, &s.touch_view, by);
+                self.change_settings(|s| s.touch_view = view);
+                self.touch.controls = None;
+            }
             SettingRow::StemQuality => {
                 let quality = step(&Quality::ALL, &s.analysis.quality, by);
                 self.change_settings(|s| s.analysis.quality = quality);
@@ -2091,6 +2095,10 @@ impl Frontend {
                             .audio_device
                             .clone()
                             .unwrap_or_else(|| "System default".to_string());
+                        // Asked for, and the system didn't let it be.
+                        warn = value == dj_audio_io::SPEAKERS
+                            && self.audio.is_running()
+                            && self.audio.device_name() != value;
                         let priority = match self.stats.snapshot().realtime {
                             Some(true) => " · real-time",
                             Some(false) => " · not real-time",
@@ -2236,6 +2244,7 @@ impl Frontend {
                             DisplayMode::Vertical => "Vertical waveforms",
                             DisplayMode::Browse => "Browse",
                             DisplayMode::FourDeck => "4 decks",
+                            DisplayMode::Touch => "Touch",
                         }
                         .to_string(),
                         match s.display_mode {
@@ -2249,9 +2258,30 @@ impl Frontend {
                             DisplayMode::FourDeck => {
                                 "Four waveforms across the top, decks C and D under A and B"
                             }
+                            DisplayMode::Touch => {
+                                "Large controls for fingers; the library opens over the decks"
+                            }
                         }
                         .to_string(),
                     ),
+                    SettingRow::TouchView => {
+                        let (value, detail) = match s.touch_view {
+                            TouchView::Auto => (
+                                "Automatic",
+                                "The controller's while one is connected, else the controls",
+                            ),
+                            TouchView::Controls => ("Controls", "Everything is played on screen"),
+                            TouchView::Controller => (
+                                "Controller",
+                                "Larger waveforms, and what a controller has no buttons for",
+                            ),
+                        };
+                        let detail = match s.display_mode {
+                            DisplayMode::Touch => detail,
+                            _ => "For the Touch layout (above)",
+                        };
+                        (value.to_string(), detail.to_string())
+                    }
                     SettingRow::AnalyseAuto => (
                         match s.analysis.auto {
                             true => "The whole library",
@@ -2280,7 +2310,7 @@ impl Frontend {
                             many => format!("{} folders", many.len()),
                         };
                         let detail = match folders.len() {
-                            0 | 1 => "Drop a folder on the window to add it".to_string(),
+                            0 | 1 => touch::ADDING_FOLDERS.to_string(),
                             _ => {
                                 format!("{} (drop one on the window to add it)", folders.join(", "))
                             }
@@ -2476,8 +2506,9 @@ impl Frontend {
         else {
             return true;
         };
-        if let Control::Button(UiAction::Learn(_) | UiAction::Settings(SettingsAction::Nothing)) =
-            hit.control
+        if let Control::Button(
+            UiAction::Learn(_) | UiAction::Touch(_) | UiAction::Settings(SettingsAction::Nothing),
+        ) = hit.control
         {
             return false;
         }
@@ -2694,13 +2725,10 @@ impl Frontend {
         self.sync_pads_to_controller();
         while let Ok(event) = self.controller_events.try_recv() {
             match event {
-                UiEvent::Browse(steps) => {
-                    self.browser_focus = true;
-                    self.browser.move_selection(steps, self.browser_visible);
-                }
-                UiEvent::BrowsePress => self.browser_focus = !self.browser_focus,
+                UiEvent::Browse(steps) => self.browse(steps),
+                UiEvent::BrowsePress => self.browse_press(),
                 UiEvent::Load(deck) => self.load_selected(deck),
-                UiEvent::Back => self.browser_focus = false,
+                UiEvent::Back => self.browse_back(),
                 UiEvent::Connected {
                     name,
                     built_in,
@@ -2708,6 +2736,7 @@ impl Frontend {
                 } => {
                     let fresh = self.midi.as_ref().is_none_or(|m| m.name != name);
                     if fresh {
+                        self.touch.controls = None;
                         self.notify(format!("MIDI controller connected: {name}"));
                     }
                     self.midi = Some(Midi {
@@ -2718,6 +2747,7 @@ impl Frontend {
                 }
                 UiEvent::Disconnected => {
                     if let Some(midi) = self.midi.take() {
+                        self.touch.controls = None;
                         self.notify(format!("MIDI controller disconnected: {}", midi.name));
                     }
                 }
@@ -3527,8 +3557,9 @@ impl Delegate for Frontend {
             Input::KeyDown { key, repeat } => match key {
                 // Esc never quits: it's what people press to leave fullscreen.
                 Key::Escape => {}
-                Key::Char('b') if !repeat => self.browser_focus = !self.browser_focus,
+                Key::Char('b') if !repeat => self.browse_press(),
                 Key::Char('/') => {
+                    self.show_library();
                     self.browser_focus = true;
                     self.browser.search_focused = true;
                 }
@@ -3630,11 +3661,16 @@ impl Delegate for Frontend {
 
     fn tick(&mut self) {
         self.repeat_held_buttons();
+        self.check_long_press();
+        self.keep_flinging();
         match self.audio.watchdog() {
             Some(Ok(Rescue::Moved { device })) => {
                 self.notify(format!(
                     "The audio output stopped; now playing on {device}."
                 ));
+            }
+            Some(Ok(Rescue::Back { device })) => {
+                self.notify(format!("The sound is back, on {device}."));
             }
             Some(Ok(Rescue::BufferGrown { from, to })) => {
                 let rate = self.engine.snapshot().sample_rate as f64;
@@ -3660,6 +3696,16 @@ impl Delegate for Frontend {
         self.expire_notice();
     }
 
+    fn on_memory_warning(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.free_memory();
+        }
+    }
+
+    fn wants_text(&self) -> bool {
+        self.typing()
+    }
+
     fn on_suspend(&mut self) {
         self.release_all();
         self.poll_loader();
@@ -3681,18 +3727,35 @@ impl Delegate for Frontend {
         for (meter, peak) in self.meters.iter_mut().zip(peaks) {
             *meter = peak.min(1.0).max(*meter - METER_FALL);
         }
-        let layout = Layout::new(size, self.settings.display_mode);
+        // The on-screen keyboard covers the browser, where there's most to type; this
+        // layout fits above it.
+        let keyboard = dj_platform::keyboard_height() > 0.0;
+        let layout = match (self.settings.display_mode, keyboard) {
+            (DisplayMode::Touch, _) => touch_layout::layout(
+                size,
+                Opened {
+                    library: self.touch.opened.library || keyboard,
+                    controller: self.controller_view(),
+                    ..self.touch.opened
+                },
+            ),
+            (_, true) => Layout::new(size, DisplayMode::Browse),
+            (mode, false) => Layout::new(size, mode),
+        };
+        self.touch.vertical = layout.vertical();
         let shown = layout.shown();
         // Keys and drops go to a deck on screen.
         if !shown.contains(&self.selected) {
             self.selected = DeckId::A;
         }
         let mut painter = Painter::new(size.scale, self.grabs.buttons());
+        painter.touch = layout.touch.is_some();
         painter.cue_labels = std::array::from_fn(|d| self.decks[d].cue_labels.clone());
         let style = self.settings.waveform;
 
         // Shared scale for both scrolling waveforms: frames per physical pixel at 1:1.
-        let base_fpp = self.zoom_seconds * state.sample_rate as f64 / layout.wave_length() as f64;
+        let base_fpp = self.zoom_seconds * layout.zoom_share() * state.sample_rate as f64
+            / layout.wave_length() as f64;
         let analyses = DeckId::ALL.map(|deck| self.info(deck, state.deck(deck)).1);
 
         let keys = self.sounding_keys(&state);
@@ -3720,19 +3783,30 @@ impl Delegate for Frontend {
         let phase_ms = pair.and_then(|pair| {
             phase_offset_ms(&state, analyses, pair).map(|ms| (ms, pair[0], pair[1]))
         });
-        painter.top_bar(
-            layout.top_bar,
-            TopBar {
-                quantize: state.quantize,
-                zoom_seconds: self.zoom_seconds,
-                stats: &stats,
-                help: self.show_help,
-                phase_ms,
-                decks: shown,
-                fx: state.fx,
-                recording: self.recording_state(),
-            },
-        );
+        let top_bar = TopBar {
+            quantize: state.quantize,
+            zoom_seconds: self.zoom_seconds,
+            stats: &stats,
+            sound: self.audio.is_running(),
+            help: self.show_help,
+            phase_ms,
+            decks: shown,
+            fx: state.fx,
+            recording: self.recording_state(),
+        };
+        match layout.touch {
+            Some(t) => {
+                let view = self.view_button();
+                match t.bare {
+                    true => {}
+                    false => {
+                        let opened = self.touch.opened;
+                        painter.touch_top_bar(layout.top_bar, top_bar, opened, t, view);
+                    }
+                }
+            }
+            None => painter.top_bar(layout.top_bar, top_bar),
+        }
         let look = waves::WaveLook {
             base_fpp,
             style,
@@ -3793,6 +3867,12 @@ impl Delegate for Frontend {
                 false => playing,
             }
         };
+        let mixer = MixerView {
+            area: layout.mixer,
+            state: &state,
+            meters: self.meters,
+            four: layout.compact(),
+        };
         for &deck in shown {
             let d = state.deck(deck);
             let (info, analysis) = self.info(deck, d);
@@ -3819,19 +3899,43 @@ impl Delegate for Frontend {
                 sample_names: &self.sample_names,
                 stems_coming: self.stems_coming(deck).map(|data| &**data),
             };
-            match (layout.full_decks(), layout.compact()) {
-                (true, true) => painter.deck_compact(view),
-                (true, false) => painter.deck_panel(view),
-                (false, _) => painter.deck_strip(view),
+            match (layout.touch, layout.full_decks(), layout.compact()) {
+                (Some(t), true, _) => {
+                    let tools = DeckTools {
+                        tool: self.touch.tools[deck.index()],
+                        edit_armed: self.touch.edit_armed[deck.index()],
+                        mixer: &mixer,
+                        fx: &state.fx,
+                    };
+                    match t.controller {
+                        true if t.bare => {
+                            let menu = MenuButton {
+                                recording: self.recording_state(),
+                                sound: self.audio.is_running(),
+                            };
+                            painter.bare_deck(view, &state.fx, menu);
+                        }
+                        true => painter.controller_deck(view, tools, t),
+                        false => painter.touch_deck(view, tools, t),
+                    }
+                }
+                (Some(t), false, _) => painter.touch_strip(view, t),
+                (None, true, true) => painter.deck_compact(view),
+                (None, true, false) => painter.deck_panel(view),
+                (None, false, _) => painter.deck_strip(view),
             }
         }
-        if layout.full_decks() {
-            painter.mixer(MixerView {
-                area: layout.mixer,
-                state: &state,
-                meters: self.meters,
-                four: layout.compact(),
-            });
+        match layout.touch {
+            _ if !layout.full_decks() => {}
+            Some(t) => {
+                painter.touch_fx(&state.fx, t.fx);
+                match t.controller {
+                    true if t.bare => {}
+                    true => painter.controller_meters(&mixer),
+                    false => painter.touch_mixer(&mixer, t),
+                }
+            }
+            None => painter.mixer(mixer),
         }
 
         let drag = self.grabs.dragged_track().and_then(|(id, at)| {
@@ -3843,7 +3947,7 @@ impl Delegate for Frontend {
         let drop_deck = drag
             .as_ref()
             .and_then(|(_, (x, y))| self.deck_under(*x, *y));
-        self.browser_visible = painter.browser(BrowserView {
+        let browser = BrowserView {
             area: layout.browser,
             browser: &self.browser,
             focused: self.browser_focus,
@@ -3860,11 +3964,17 @@ impl Delegate for Frontend {
             drop_deck: drop_deck.map(|deck| self.drop_zone(deck, &state)),
             naming: self.naming.as_ref().map(|(id, text)| (*id, text.as_str())),
             delete_armed: self.delete_armed,
-        });
-
-        if let Some((message, _)) = &self.notice {
-            painter.notice(&layout, message);
+            side_scroll: self.touch.side_scroll,
+            phone: layout.touch.is_some_and(|t| t.phone),
+        };
+        // The touch layout only has it while it is asked for.
+        if layout.browser.height > 0.0 {
+            let drawn = painter.browser(browser);
+            self.browser_visible = drawn.rows;
+            self.touch.side_hidden = drawn.side_hidden;
+            self.touch.side_row = drawn.side_row;
         }
+
         // The menu's track can go (a rescan, a search typed by the controller).
         if let Some(menu) = &self.menu {
             match self.browser.rows().find(|t| t.id == menu.track) {
@@ -3913,6 +4023,9 @@ impl Delegate for Frontend {
                     path: &path,
                 },
             );
+        }
+        if let Some((message, _)) = &self.notice {
+            painter.notice(&layout, message, self.settings_open.is_some());
         }
         if let Some(hover) = &self.file_hover {
             let zones: Vec<DropDeck> = shown.iter().map(|&d| self.drop_zone(d, &state)).collect();
@@ -4035,12 +4148,15 @@ enum UiAction {
     AutoLoop(DeckId),
     LoadSelected(DeckId),
     Rescan,
+    /// Where the system has the user pick folders.
+    AddFolder,
     /// Start or stop recording the main output.
     Record,
     Settings(SettingsAction),
     /// A sampler pad: plays the slot (loads the browser's track into an empty one).
     SamplerPad(DeckId, usize),
     SamplerModeArm(DeckId),
+    Touch(TouchAction),
     SamplerSync,
     Learn(LearnAction),
     /// The Matching view's BPM tolerance: next step.
@@ -4356,6 +4472,8 @@ enum Control {
     Waveform(DeckId, f64),
     /// Anywhere on the browser: clicking it gives it the arrow keys.
     BrowserArea,
+    /// The browser's sidebar, between its lines.
+    Sidebar,
     SearchBox,
     /// The browser's track list (for the mouse wheel).
     BrowserList,
@@ -4395,23 +4513,6 @@ fn on_off(on: bool) -> String {
         false => "Off",
     }
     .to_string()
-}
-
-/// Open the file manager on the folder holding `path`.
-fn show_in_folder(path: &std::path::Path) {
-    let Some(folder) = path.parent() else {
-        return;
-    };
-    let opener = dj_platform::FILE_MANAGER;
-    if let Err(err) = std::process::Command::new(opener)
-        .arg(folder)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        tracing::warn!("can't run {opener}: {err}");
-    }
 }
 
 /// A session's name: when it started, like `Tue 10 Nov 21:30`.
