@@ -17,7 +17,9 @@ use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTag};
+use symphonia::core::meta::{
+    MetadataOptions, MetadataRevision, StandardTag, StandardVisualKey, Visual,
+};
 
 use crate::resample::{ResampleError, StereoResampler};
 
@@ -433,6 +435,44 @@ pub fn read_tags(path: &Path) -> Result<FileTags, LoadError> {
             .frames
             .map(|frames| frames as f64 / source.sample_rate as f64),
     })
+}
+
+/// A picture embedded in a file's tags, still encoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Artwork {
+    /// The MIME type the tags give, if any (`image/jpeg`, `image/png`).
+    pub media_type: Option<String>,
+    pub data: Box<[u8]>,
+}
+
+/// The front cover embedded in `path`'s tags (or else the first picture there), if
+/// any. No audio is decoded.
+pub fn read_artwork(path: &Path) -> Result<Option<Artwork>, LoadError> {
+    let mut source = Source::open(path)?;
+    let mut metadata = source.format.metadata();
+    let Some(revision) = metadata.skip_to_latest() else {
+        return Ok(None);
+    };
+    let visuals: Vec<&Visual> = revision
+        .media
+        .visuals
+        .iter()
+        .chain(
+            revision
+                .per_track
+                .iter()
+                .flat_map(|t| t.metadata.visuals.iter()),
+        )
+        .collect();
+    let chosen = visuals
+        .iter()
+        .find(|v| v.usage == Some(StandardVisualKey::FrontCover))
+        .or_else(|| visuals.first())
+        .filter(|v| !v.data.is_empty());
+    Ok(chosen.map(|v| Artwork {
+        media_type: v.media_type.clone(),
+        data: v.data.clone(),
+    }))
 }
 
 fn album(revision: &MetadataRevision) -> Option<String> {

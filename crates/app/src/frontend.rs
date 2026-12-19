@@ -12,6 +12,7 @@ mod deck_view;
 mod drop_view;
 mod grabs;
 mod layout;
+mod look;
 mod menu_view;
 mod mixer_view;
 mod painter;
@@ -263,6 +264,8 @@ pub struct Frontend {
     waiting_notices: Vec<String>,
     /// Clickable areas from the last frame.
     hits: Vec<Hit>,
+    /// Where the mouse last was, for hover.
+    mouse: Option<(f32, f32)>,
     /// The last frame's UI scale (physical pixels per logical pixel).
     scale: f32,
     /// What the mouse and each finger are holding.
@@ -288,6 +291,8 @@ pub struct Frontend {
     worker: Option<LibraryWorker>,
     controller_events: mpsc::Receiver<UiEvent>,
     browser: Browser,
+    /// Cover art thumbnails for the browser and the deck headers.
+    artwork: crate::artwork::Artwork,
     /// The library changed; reload the browser's list soon.
     browser_dirty: bool,
     stem_model: StemModel,
@@ -391,6 +396,7 @@ impl Frontend {
             notice: None,
             waiting_notices: Vec::new(),
             hits: Vec::new(),
+            mouse: None,
             scale: 1.0,
             grabs: Grabs::default(),
             last_slider_press: None,
@@ -407,6 +413,7 @@ impl Frontend {
             worker,
             controller_events,
             browser: Browser::new(),
+            artwork: crate::artwork::Artwork::new(dj_platform::data_dir().join("artwork")),
             browser_dirty: true,
             stem_model: StemModel::current(),
             stem_device: None,
@@ -1121,6 +1128,9 @@ impl Frontend {
     }
 
     fn pointer_move(&mut self, pointer: PointerId, x: f32, y: f32) {
+        if pointer == PointerId::Mouse {
+            self.mouse = Some((x, y));
+        }
         let holding = self.grabs.moved(pointer, (x, y));
         if self.menu.is_some() && !holding {
             let hover = self
@@ -1986,7 +1996,11 @@ impl Frontend {
                 self.apply_theme();
             }
             SettingRow::Waveform => {
-                let styles = [WaveformStyle::Spectrum, WaveformStyle::ThreeBand];
+                let styles = [
+                    WaveformStyle::ThreeBand,
+                    WaveformStyle::Spectrum,
+                    WaveformStyle::Tone,
+                ];
                 let style = step(&styles, &s.waveform, by);
                 self.change_settings(|s| s.waveform = style);
             }
@@ -2381,11 +2395,13 @@ impl Frontend {
                     },
                     SettingRow::Waveform => (
                         match s.waveform {
+                            WaveformStyle::Tone => "Deck colour",
                             WaveformStyle::Spectrum => "Spectrum",
                             WaveformStyle::ThreeBand => "Three bands",
                         }
                         .to_string(),
                         match s.waveform {
+                            WaveformStyle::Tone => "Bass, mids and highs in the deck's colour",
                             WaveformStyle::Spectrum => "Red bass, green mids, blue highs",
                             WaveformStyle::ThreeBand => "Low, mid and high bands layered",
                         }
@@ -3753,6 +3769,7 @@ impl Delegate for Frontend {
 
     fn scene(&mut self, size: FrameSize) -> Scene {
         self.scale = size.scale;
+        self.artwork.pump();
         let state = self.engine.snapshot();
         let stats = self.stats.snapshot();
         let peaks: [f32; DECKS + 1] = std::array::from_fn(|i| match i {
@@ -3785,6 +3802,16 @@ impl Delegate for Frontend {
         }
         let mut painter = Painter::new(size.scale, self.grabs.buttons());
         painter.touch = layout.touch.is_some();
+        painter.hover = match painter.touch || !self.grabs.buttons().is_empty() {
+            true => None,
+            false => self.mouse.and_then(|(x, y)| {
+                self.hits
+                    .iter()
+                    .rev()
+                    .find(|h| h.area.contains(x, y))
+                    .map(|h| h.area)
+            }),
+        };
         painter.cue_labels = std::array::from_fn(|d| self.decks[d].cue_labels.clone());
         let style = self.settings.waveform;
 
@@ -3936,6 +3963,7 @@ impl Delegate for Frontend {
                 sampler: &state.sampler,
                 sample_names: &self.sample_names,
                 stems_coming: self.stems_coming(deck).map(|data| &**data),
+                art: deck_info.path.as_deref().and_then(|p| self.artwork.get(p)),
             };
             match (layout.touch, layout.full_decks(), layout.compact()) {
                 (Some(t), true, _) => {
@@ -4004,6 +4032,7 @@ impl Delegate for Frontend {
             delete_armed: self.delete_armed,
             side_scroll: self.touch.side_scroll,
             phone: layout.touch.is_some_and(|t| t.phone),
+            artwork: &self.artwork,
         };
         // The touch layout only has it while it is asked for.
         if layout.browser.height > 0.0 {

@@ -179,10 +179,13 @@ impl Text {
 /// How a waveform is coloured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WaveformStyle {
+    /// In the deck's own colour: a deep body for the bass, lighter layers for the mids
+    /// and a near-white core for the highs.
+    Tone,
     /// One colour per column from its spectrum: red bass, green mids, blue highs.
-    #[default]
     Spectrum,
-    /// Low (blue), mid (orange) and high (white) bands layered around the centre.
+    /// Low (blue), mid (amber) and high (white) bands layered around the centre.
+    #[default]
     ThreeBand,
 }
 
@@ -202,14 +205,41 @@ pub struct WaveformView {
     /// 1.0 is normal; lower dims the waveform.
     pub brightness: f32,
     pub style: WaveformStyle,
+    /// The colour [`WaveformStyle::Tone`] draws in (a deck's colour).
+    pub tint: Color,
     /// Time runs up the view (later audio higher), amplitude across it.
     pub vertical: bool,
+}
+
+/// An RGBA image, 8 bits a channel, sRGB-encoded, rows top to bottom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// An image drawn into a rectangle (stretched to fill it), with rounded corners. The
+/// image is uploaded to the GPU once and reused for as long as the same `Arc` is passed.
+#[derive(Debug, Clone)]
+pub struct ImageView {
+    pub data: Arc<Image>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// Corner radius, in physical pixels.
+    pub radius: f32,
+    /// 1.0 is opaque.
+    pub opacity: f32,
 }
 
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub background: Color,
     pub rects: Vec<Rect>,
+    /// Drawn over the rects, under the waveforms: cover art.
+    pub images: Vec<ImageView>,
     pub waveforms: Vec<WaveformView>,
     /// Rectangles drawn over the waveforms (markers, playheads).
     pub overlay: Vec<Rect>,
@@ -224,6 +254,7 @@ impl Default for Scene {
         Self {
             background: Color::BLACK,
             rects: Vec::new(),
+            images: Vec::new(),
             waveforms: Vec::new(),
             overlay: Vec::new(),
             texts: Vec::new(),

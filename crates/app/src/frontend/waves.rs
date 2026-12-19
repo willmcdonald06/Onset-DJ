@@ -13,6 +13,7 @@ use dj_engine::{DeckId, DeckSnapshot};
 use dj_ui::{Align, Color, Rect, Shape, WaveformStyle, WaveformView};
 
 use super::layout::Area;
+use super::look::text;
 use super::painter::{Painter, ink_on};
 use super::theme::*;
 use super::{Control, PHASE_BAR_MS};
@@ -57,25 +58,14 @@ impl Painter {
         );
         // Deck letter at the left edge.
         let color = th().decks[deck.index()];
-        let tab = Area::new(area.x, area.y, self.px(3.0), area.height);
+        let tab = Area::new(area.x, area.y, self.px(2.0), area.height);
         self.overlay_fill(tab, color);
         let chip = Area::new(
-            area.x + self.px(8.0),
+            area.x + self.px(2.0),
             area.y + self.px(6.0),
-            self.px(18.0),
+            0.0,
             self.px(16.0),
         );
-        self.overlay(
-            Rect::new(
-                chip.x,
-                chip.y,
-                chip.width,
-                chip.height,
-                color.with_alpha(0.9),
-            )
-            .rounded(self.px(3.0)),
-        );
-        self.bold(chip, deck_letter(deck), 10.0, ink_on(color), Align::Center);
 
         let Some(analysis) = analysis else {
             let message = match d.track {
@@ -108,6 +98,7 @@ impl Painter {
                 frames_per_pixel: fpp,
                 brightness,
                 style,
+                tint: color,
                 vertical: false,
             });
         }
@@ -137,7 +128,7 @@ impl Painter {
                 let x = x_of(grid.frame_of(beat as f64));
                 match beat.rem_euclid(4) == 0 {
                     true => {
-                        let w = self.px(1.5);
+                        let w = self.px(1.0);
                         let (top, bottom) = (area.y.min(grid_to), area.bottom().max(grid_to));
                         self.overlay(Rect::new(x - w / 2.0, top, w, bottom - top, th().bar_line));
                         if beat >= 0 {
@@ -262,10 +253,10 @@ impl Painter {
         };
         let end = start + length as f64 * fpp;
         let first = phrases.partition_point(|p| p.end <= start);
-        let strip = self.px(3.0);
+        let strip = self.px(2.0);
         let gap = self.px(1.0);
         for p in phrases[first..].iter().take_while(|p| p.start < end) {
-            let color = th().phrase(p.section);
+            let color = th().phrase(p.section).with_alpha(0.8);
             // Along the track, in pixels from the start of the view.
             let (a, b) = (
                 (((p.start - start) / fpp) as f32).max(0.0),
@@ -293,7 +284,7 @@ impl Painter {
             }
             let at = ((p.start - start) / fpp) as f32;
             let name = p.section.name();
-            let tag_w = self.px(5.4) * name.len() as f32 + self.px(8.0);
+            let tag_w = self.px(5.2) * name.len() as f32 + self.px(8.0);
             let tag_h = self.px(13.0);
             let (line, tag) = match vertical {
                 true => {
@@ -301,10 +292,10 @@ impl Painter {
                     (
                         Rect::new(
                             area.x,
-                            y - self.px(1.0),
+                            y - self.px(0.5),
                             area.width * 0.5,
-                            self.px(2.0),
-                            color,
+                            self.px(1.0),
+                            color.with_alpha(0.7),
                         ),
                         Area::new(
                             area.x + strip + self.px(2.0),
@@ -318,11 +309,11 @@ impl Painter {
                     let x = area.x + at;
                     (
                         Rect::new(
-                            x - self.px(1.0),
+                            x - self.px(0.5),
                             area.y + area.height * 0.5,
-                            self.px(2.0),
+                            self.px(1.0),
                             area.height * 0.5,
-                            color,
+                            color.with_alpha(0.7),
                         ),
                         Area::new(
                             x + self.px(1.0),
@@ -334,11 +325,8 @@ impl Painter {
                 }
             };
             self.overlay(line);
-            self.overlay(
-                Rect::new(tag.x, tag.y, tag.width, tag.height, color.with_alpha(0.9))
-                    .rounded(self.px(2.0)),
-            );
-            self.bold(tag, name, 8.5, ink_on(color), Align::Center);
+            let ink = phrase_ink(th().phrase(p.section));
+            self.lane_label(tag, name, text::CAPTION, ink, Align::Center);
         }
     }
 
@@ -350,21 +338,15 @@ impl Painter {
             return;
         };
         let current = p.bar_at(position);
-        let color = th().phrase(p.section);
         let text = format!("{} {current}/{}", p.section.name(), p.bars);
         let w = self.px(5.6) * text.len() as f32 + self.px(10.0);
-        let pill = Area::new(area.x, area.y, w.min(area.width), area.height);
-        self.overlay(
-            Rect::new(
-                pill.x,
-                pill.y,
-                pill.width,
-                pill.height,
-                color.with_alpha(0.9),
-            )
-            .rounded(self.px(3.0)),
-        );
-        self.bold(pill, text, 9.5, ink_on(color), Align::Center);
+        // In a narrow (vertical) lane there may be no room for it.
+        if w > area.width {
+            return;
+        }
+        let pill = Area::new(area.x, area.y, w, area.height);
+        let ink = phrase_ink(th().phrase(p.section));
+        self.lane_label(pill, text, 9.5, ink, Align::Center);
         // What comes next (past more of the same), and in how many bars.
         let mut bars_left = p.bars + 1 - current;
         let next = phrases[i + 1..].iter().find(|n| {
@@ -381,14 +363,11 @@ impl Painter {
                 area.right() - pill.right() - self.px(6.0),
                 area.height,
             );
-            if rest.width > self.px(30.0) {
-                self.bold(
-                    rest,
-                    format!("› {} in {bars_left}", next.section.name()),
-                    9.5,
-                    th().phrase(next.section),
-                    Align::Left,
-                );
+            let text = format!("{} in {bars_left}", next.section.name());
+            let w = self.px(5.4) * text.chars().count() as f32 + self.px(10.0);
+            if rest.width > w {
+                let chip = Area::new(rest.x, rest.y, w, rest.height);
+                self.lane_label(chip, text, 9.5, th().soft_text, Align::Center);
             }
         }
     }
@@ -410,24 +389,21 @@ impl Painter {
         for (i, p) in phrases.iter().enumerate() {
             let (x0, x1) = (x_of(p.start), x_of(p.end));
             let block = Area::new(x0, area.y, (x1 - x0 - gap).max(0.0), area.height);
+            // Neutral blocks with the phrase's colour as a line along the top: the
+            // colour tells the kind, the block doesn't shout it.
             let color = th().phrase(p.section);
-            let alpha = match Some(i) == playing {
-                true => 1.0,
-                false => 0.62,
+            let (fill, ink) = match Some(i) == playing {
+                true => (mix(th().line, color, 0.45), th().strong_text),
+                false => (th().line.with_alpha(0.7), th().soft_text),
             };
             self.overlay(
-                Rect::new(
-                    block.x,
-                    block.y,
-                    block.width,
-                    block.height,
-                    color.with_alpha(alpha),
-                )
-                .rounded(self.px(1.5)),
+                Rect::new(block.x, block.y, block.width, block.height, fill).rounded(self.px(1.5)),
             );
+            let line = self.px(2.0).min(block.height / 3.0);
+            self.overlay(Rect::new(block.x, block.y, block.width, line, color));
             let name = p.section.name();
             if labels && block.width >= self.px(4.8) * name.len() as f32 + self.px(4.0) {
-                self.bold(block, name, 7.5, ink_on(color), Align::Center);
+                self.bold(block, name, 7.5, ink, Align::Center);
             }
         }
     }
@@ -482,7 +458,7 @@ impl Painter {
             th().line,
         );
         let half = area.height / 2.0 - self.px(1.0);
-        let w = self.px(4.5);
+        let w = self.px(3.5);
         for (deck, (d, transients)) in DeckId::PAIR.into_iter().zip(decks) {
             let (start, fpp) = view_window(d, area.width, base_fpp);
             let end = start + area.width as f64 * fpp;
@@ -490,7 +466,7 @@ impl Painter {
                 let x = area.x + ((t.frame as f64 - start) / fpp) as f32;
                 let strength = (f32::from(t.bins[3]) / 255.0).powf(0.7);
                 let h = half * (0.6 + 0.4 * strength);
-                let color = waveform_color(t.bins, style);
+                let color = waveform_color(t.bins, style, th().decks[deck.index()]);
                 // A spike: a narrow triangle pointing into the strip from its deck's
                 // edge, tip towards the middle.
                 let faded = darker(color, 0.45);
@@ -532,7 +508,7 @@ impl Painter {
             th().soft_text,
         );
         let Some((offset, first, second)) = phase else {
-            self.label(text, "PHASE", 9.0, th().dim_text, Align::Left);
+            self.label(text, "Phase", 9.0, th().dim_text, Align::Left);
             return;
         };
         let fraction = (offset / PHASE_BAR_MS).clamp(-1.0, 1.0) as f32;
@@ -547,7 +523,7 @@ impl Painter {
         };
         self.rounded(Area::new(x, y, w, h), h / 2.0, color);
         let label = match offset {
-            o if o.abs() < 1.0 => "IN PHASE".to_string(),
+            o if o.abs() < 1.0 => "In phase".to_string(),
             o if o > 0.0 => format!("{} +{o:.1} ms", first.letter()),
             o => format!("{} +{:.1} ms", second.letter(), -o),
         };
@@ -596,8 +572,9 @@ impl Painter {
                 height: area.height,
                 start_frame: 0.0,
                 frames_per_pixel: d.length as f64 / area.width as f64,
-                brightness: 0.9,
+                brightness: 0.85,
                 style,
+                tint: th().decks[deck.index()],
                 vertical: false,
             }),
             // Until the analysis lands, show decoding progress.
@@ -692,25 +669,9 @@ impl Painter {
             th().line,
         );
         let color = th().decks[deck.index()];
-        let tab = Area::new(area.x, area.y, area.width, self.px(3.0));
+        let tab = Area::new(area.x, area.y, area.width, self.px(2.0));
         self.overlay_fill(tab, color);
-        let chip = Area::new(
-            area.x + self.px(6.0),
-            area.y + self.px(8.0),
-            self.px(18.0),
-            self.px(16.0),
-        );
-        self.overlay(
-            Rect::new(
-                chip.x,
-                chip.y,
-                chip.width,
-                chip.height,
-                color.with_alpha(0.9),
-            )
-            .rounded(self.px(3.0)),
-        );
-        self.bold(chip, deck_letter(deck), 10.0, ink_on(color), Align::Center);
+        let chip = Area::new(area.x, area.y + self.px(8.0), 0.0, self.px(16.0));
 
         let Some(analysis) = analysis else {
             let message = match d.track {
@@ -739,6 +700,7 @@ impl Painter {
                 frames_per_pixel: fpp,
                 brightness,
                 style,
+                tint: color,
                 vertical: true,
             });
         }
@@ -767,7 +729,7 @@ impl Painter {
                 let y = y_of(grid.frame_of(beat as f64));
                 match beat.rem_euclid(4) == 0 {
                     true => {
-                        let h = self.px(1.5);
+                        let h = self.px(1.0);
                         // On to the middle of the transient strip.
                         let (left, right) = (area.x.min(grid_to), area.right().max(grid_to));
                         self.overlay(Rect::new(left, y - h / 2.0, right - left, h, th().bar_line));
@@ -905,7 +867,7 @@ impl Painter {
                 let y = area.bottom() - ((t.frame as f64 - start) / fpp) as f32;
                 let strength = (f32::from(t.bins[3]) / 255.0).powf(0.7);
                 let w = half * (0.6 + 0.4 * strength);
-                let color = waveform_color(t.bins, style);
+                let color = waveform_color(t.bins, style, th().decks[deck.index()]);
                 let (x, turns) = match deck.is_left() {
                     true => (mid - w, 2),
                     false => (mid, 0),
@@ -930,10 +892,19 @@ fn view_window(d: &DeckSnapshot, width: f32, base_fpp: f64) -> (f64, f64) {
 }
 
 /// The colour the waveform shader gives these bins (see `waveform.wgsl`).
-fn waveform_color(bins: [u8; 4], style: WaveformStyle) -> Color {
+fn waveform_color(bins: [u8; 4], style: WaveformStyle, tint: Color) -> Color {
     let band = |i: usize| (f32::from(bins[i]) / 255.0).powf(0.8);
     let (low, mid, high) = (band(0), band(1), band(2));
     match style {
+        // Brighter the more of it is highs, as the core of the waveform is.
+        WaveformStyle::Tone => {
+            let pale = (high / (low + mid + high + 0.001)).clamp(0.0, 1.0) * 0.6;
+            Color::rgb(
+                tint.r + (1.0 - tint.r) * pale,
+                tint.g + (1.0 - tint.g) * pale,
+                tint.b + (1.0 - tint.b) * pale,
+            )
+        }
         WaveformStyle::Spectrum => {
             let (wl, wm, wh) = (low.powf(2.5), mid.powf(2.5), high.powf(2.5));
             let total = wl + wm + wh + 0.0001;
@@ -947,11 +918,45 @@ fn waveform_color(bins: [u8; 4], style: WaveformStyle) -> Color {
             Color::rgb(r / peak, g / peak, b / peak)
         }
         WaveformStyle::ThreeBand => match (low >= mid && low >= high, mid >= high) {
-            (true, _) => Color::rgb(0.06, 0.25, 0.85),
-            (false, true) => Color::rgb(0.9, 0.42, 0.08),
-            (false, false) => Color::rgb(0.85, 0.85, 0.9),
+            (true, _) => Color::rgb(0.10, 0.32, 0.92),
+            (false, true) => Color::rgb(0.98, 0.58, 0.16),
+            (false, false) => Color::rgb(0.96, 0.95, 0.92),
         },
     }
+}
+
+impl Painter {
+    /// Text over a waveform: on a dark backing so it reads over a busy waveform, with
+    /// no outline or tint of its own.
+    fn lane_label(
+        &mut self,
+        area: Area,
+        content: impl Into<String>,
+        size: f32,
+        color: Color,
+        align: Align,
+    ) {
+        self.overlay(
+            Rect::new(
+                area.x,
+                area.y,
+                area.width,
+                area.height,
+                th().lane.with_alpha(0.82),
+            )
+            .rounded(self.px(2.0)),
+        );
+        self.bold(area, content, size, color, align);
+    }
+}
+
+/// A phrase's name over a waveform: its colour, lightened so it reads as text.
+fn phrase_ink(color: Color) -> Color {
+    Color::rgb(
+        color.r + (1.0 - color.r) * 0.35,
+        color.g + (1.0 - color.g) * 0.35,
+        color.b + (1.0 - color.b) * 0.35,
+    )
 }
 
 pub fn deck_letter(deck: DeckId) -> &'static str {

@@ -75,12 +75,12 @@ impl Painter {
         let (button, rest) = inner.split_right(self.px(86.0), gap);
         let open = UiAction::Touch(TouchAction::Menu);
         match (v.deck.is_left(), menu.recording, menu.sound) {
-            (true, _, false) => self.button(button, "NO AUDIO", true, th().danger, open),
+            (true, _, false) => self.button(button, "No audio", true, th().danger, open),
             (true, Some(seconds), _) => {
                 let label = crate::recorder::clock(seconds);
                 self.button(button, &label, true, th().danger, open);
             }
-            (true, None, true) => self.button(button, "MENU", false, th().text, open),
+            (true, None, true) => self.button(button, "Menu", false, th().text, open),
             (false, ..) => {
                 let label = format!("{} {}", fx.kind.label(), beats_label(fx.beats));
                 self.button(button, &label, fx.on, fx_ink(fx), open);
@@ -110,14 +110,14 @@ impl Painter {
         self.tinted_button(mode, PAD_TOOLS[at].0, false, color, change);
         // Waiting for the other end of the loop.
         let label = match d.loop_in.is_some() && !d.loop_active {
-            true => "IN SET".to_string(),
+            true => "In set".to_string(),
             false => Self::loop_label(v),
         };
         let auto = UiAction::AutoLoop(deck);
         self.button(beats, &label, d.loop_active, th().loops, auto);
         let label = match d.sync_master && d.sync_lock {
-            true => "MASTER",
-            false => "SYNC",
+            true => "Master",
+            false => "Sync",
         };
         self.button(sync, label, d.sync_lock, color, UiAction::Sync(deck));
         self.key_button(v, key);
@@ -125,8 +125,8 @@ impl Painter {
         match v.pads.mode {
             PadMode::Sampler => {
                 let label = match v.pads.mode_armed {
-                    true => "PAD?",
-                    false => "MODE",
+                    true => "Pad?",
+                    false => "Mode",
                 };
                 let arm = UiAction::SamplerModeArm(deck);
                 self.tinted_button(edit, label, v.pads.mode_armed, th().cue, arm);
@@ -136,8 +136,8 @@ impl Painter {
             // There are cues to tap.
             PadMode::HotCue if pads => {
                 let label = match tools.edit_armed {
-                    true => "TAP A CUE",
-                    false => "EDIT CUE",
+                    true => "Tap a cue",
+                    false => "Edit cue",
                 };
                 let arm = UiAction::Touch(TouchAction::EditCue(deck));
                 self.tinted_button(edit, label, tools.edit_armed, th().cue, arm);
@@ -153,7 +153,7 @@ impl Painter {
         let inner = v.area.inset(self.px(6.0));
         let (meters, split) = inner.split_bottom(self.px(40.0).min(inner.height * 0.3), gap);
         let on = v.state.master.split_cue;
-        self.button(split, "SPLIT", on, th().cue, UiAction::SplitCue);
+        self.button(split, "Split", on, th().cue, UiAction::SplitCue);
         let levels = [Some(DeckId::A), None, Some(DeckId::B)];
         for (cell, deck) in meters.shares([1.0; 3], gap).into_iter().zip(levels) {
             let (label, level, ink) = match deck {

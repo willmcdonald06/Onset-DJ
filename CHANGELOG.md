@@ -2,6 +2,36 @@
 
 ## 0.2.0 (unreleased)
 
+- A redesigned, more professional deck. Controls come in clear tiers instead of a grid
+  of equal boxes: PLAY and CUE are large round buttons; sync, key lock, bend and the
+  loop are segmented groups; reloop, slip, reverse and the tempo range are plain text;
+  pads are slim flat tiles that light with their cue's colour. The overview waveform
+  gets the space the buttons gave up. The top bar and mixer follow suit, labels are in
+  sentence case rather than capitals, and the Inter font uses tabular figures.
+- Decks are told apart by colour rather than by letter: a line in the deck's colour
+  along the top of its panel (full strength on the deck that takes the keyboard) and a
+  tab beside its waveform. Click a deck's header to select it. The deck colours now come
+  from the logo: cyan for A, pink for B, violet for C and silver for D.
+- Controls respond to the mouse: buttons, pads, tabs, knobs and sidebar rows brighten
+  under the pointer.
+- The library's sidebar has icons (folder, drive, crate, playlist, history, matching).
+  Every label is in sentence case, and secondary actions (Rescan, Rename, Delete, Slip,
+  Esc, the mixer's Cue and Split…) are plain words rather than boxes. Destructive ones
+  turn into "Sure?" in red until pressed again.
+- The top bar is grouped by job: session at the left, tempo and effects in the centre,
+  view at the right. Settings values are ◂ value ▸ groups.
+- The touch layout uses the same kinds of control as the desktop: round Play and Cue,
+  grouped loops and bends, a tab strip over flat pads, and the deck's cover art.
+- An empty deck says how to load a track.
+- Cover art: the browser shows each track's embedded art, and a deck shows the art of
+  what it has loaded. Thumbnails are made in the background the first time a track is
+  seen and kept in the data folder (`artwork/`). The track list is redesigned around
+  them: taller rows with the title over the artist, an Album column when there is room,
+  hairlines between rows instead of stripes, and a quieter header.
+- Waveforms default to a refined three-band style (blue lows, amber mids, white
+  highs, softly layered). "Deck colour" and Spectrum remain in the settings. Phrases
+  show as quiet labels and hairlines rather than coloured chips; keys read as coloured
+  text with a green dot when they mix.
 - Phrase analysis: tracks are split into intro, groove, buildup, drop, break and outro
   phrases, shown on the waveforms and overviews, with a bar counter and a countdown to
   the next section.

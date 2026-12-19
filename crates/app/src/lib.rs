@@ -9,6 +9,7 @@
 //! app's folders ([`dj_platform::set_folders`]) if need be and calls [`run_on`] with its
 //! event loop.
 
+mod artwork;
 mod brand;
 mod browser;
 mod cli;

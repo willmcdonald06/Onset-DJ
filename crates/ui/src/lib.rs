@@ -10,6 +10,7 @@
 //! Not RT-safe; runs on the main thread.
 
 mod gpu;
+mod image;
 mod insets;
 mod rects;
 mod scene;
@@ -19,7 +20,9 @@ mod waveform;
 mod xdnd;
 
 pub use gpu::Offscreen;
-pub use scene::{Align, Color, Rect, Scene, Shape, Text, WaveformStyle, WaveformView, Weight};
+pub use scene::{
+    Align, Color, Image, ImageView, Rect, Scene, Shape, Text, WaveformStyle, WaveformView, Weight,
+};
 
 use std::path::PathBuf;
 use std::sync::Arc;

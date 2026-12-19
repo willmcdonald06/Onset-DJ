@@ -7,13 +7,13 @@
 
 use dj_analysis::KeyNotation;
 use dj_engine::{DeckAction, DeckId, FxControl, FxSnapshot, FxTarget, Transport};
-use dj_ui::{Align, Rect};
+use dj_ui::Align;
 
 use super::chrome::TopBar;
 use super::deck_view::{DeckView, KeyDisplay, beats_label};
 use super::layout::Area;
 use super::mixer_view::{MAIN_METER, MixerView};
-use super::painter::{Icon, Painter, ink_on};
+use super::painter::{Icon, Painter, Tier};
 use super::settings_view::SettingsAction;
 use super::theme::*;
 use super::touch::{DeckTool, TouchAction};
@@ -40,23 +40,37 @@ pub enum Header {
 }
 
 pub(super) const PAD_TOOLS: [(&str, PadMode); 6] = [
-    ("CUES", PadMode::HotCue),
-    ("ROLL", PadMode::Roll),
-    ("JUMP", PadMode::Jump),
-    ("STEMS", PadMode::Stems),
-    ("SAMPLE", PadMode::Sampler),
-    ("GRID", PadMode::Grid),
+    ("Cues", PadMode::HotCue),
+    ("Roll", PadMode::Roll),
+    ("Jump", PadMode::Jump),
+    ("Stems", PadMode::Stems),
+    ("Sample", PadMode::Sampler),
+    ("Grid", PadMode::Grid),
 ];
 /// A phone's tools that aren't pads.
 const PHONE_TOOLS: [(&str, DeckTool); 4] = [
-    ("LOOP", DeckTool::Loop),
+    ("Loop", DeckTool::Loop),
     ("EQ", DeckTool::Eq),
     ("FX", DeckTool::Fx),
-    ("MAIN", DeckTool::Main),
+    ("Main", DeckTool::Main),
 ];
 
 impl Painter {
+    /// The touch top bar: text actions with finger-sized hit areas, zoom in a group.
     pub fn touch_top_bar(
+        &mut self,
+        area: Area,
+        v: TopBar<'_>,
+        opened: Opened,
+        t: TouchAreas,
+        controls: Option<bool>,
+    ) {
+        self.tiered(Tier::Text, |p| {
+            p.touch_top_bar_inner(area, v, opened, t, controls)
+        });
+    }
+
+    fn touch_top_bar_inner(
         &mut self,
         area: Area,
         v: TopBar<'_>,
@@ -88,9 +102,9 @@ impl Painter {
         let (library, rest) = rest.split_right(self.px(library_w), gap * 2.0);
         self.button(
             library,
-            "LIBRARY",
+            "Library",
             opened.library,
-            th().decks[0],
+            th().text,
             UiAction::Touch(TouchAction::Library),
         );
         let mut rest = rest;
@@ -101,20 +115,22 @@ impl Painter {
             };
             let (view, left) = rest.split_right(self.px(w), gap * 2.0);
             let action = UiAction::Touch(TouchAction::View);
-            self.button(view, "CONTROLS", on, th().decks[0], action);
+            self.button(view, "Controls", on, th().text, action);
             rest = left;
         }
         if t.phone && t.controller && !opened.library {
             let (menu, left) = rest.split_right(self.px(64.0), gap * 2.0);
             let close = UiAction::Touch(TouchAction::Menu);
-            self.button(menu, "MENU", true, th().text, close);
+            self.button(menu, "Menu", true, th().text, close);
             rest = left;
         }
         if !t.phone {
-            let (zoom_in, left) = rest.split_right(self.px(46.0), gap);
-            self.button(zoom_in, "+", false, th().text, UiAction::Zoom(1.0 / 1.25));
-            let (zoom_out, left) = left.split_right(self.px(46.0), gap * 2.0);
-            self.button(zoom_out, "−", false, th().text, UiAction::Zoom(1.25));
+            let (zoom, left) = rest.split_right(self.px(92.0), gap * 2.0);
+            self.segmented(zoom, |p| {
+                let (zoom_out, zoom_in) = zoom.split_left(zoom.width / 2.0, 0.0);
+                p.button(zoom_out, "−", false, th().text, UiAction::Zoom(1.25));
+                p.button(zoom_in, "+", false, th().text, UiAction::Zoom(1.0 / 1.25));
+            });
             rest = left;
             if area.width >= self.px(1000.0) {
                 let (name, left) = rest.split_left(self.px(96.0), gap);
@@ -125,19 +141,24 @@ impl Painter {
         let (rec, left) = rest.split_left(self.px(62.0), gap);
         let label = match v.recording {
             Some(seconds) => crate::recorder::clock(seconds),
-            None => "REC".to_string(),
+            None => "Rec".to_string(),
         };
         let recording = v.recording.is_some();
         self.button(rec, &label, recording, th().danger, UiAction::Record);
         let (quantize, left) = left.split_left(self.px(94.0), gap);
-        let cue = th().cue;
-        self.button(quantize, "QUANTIZE", v.quantize, cue, UiAction::Quantize);
+        self.button(
+            quantize,
+            "Quantize",
+            v.quantize,
+            th().text,
+            UiAction::Quantize,
+        );
         rest = left;
         if !t.phone && !opened.library && !t.controller {
             let (fx, left) = rest.split_left(self.px(62.0), gap);
             // Lit while open, and tinted while the effect is on though closed.
             let label = match v.fx.on {
-                true => "FX ON",
+                true => "FX on",
                 false => "FX",
             };
             self.button(
@@ -165,7 +186,7 @@ impl Painter {
     }
 
     pub fn touch_deck(&mut self, v: DeckView<'_>, tools: DeckTools<'_>, t: TouchAreas) {
-        self.panel(v.area);
+        self.deck_frame(v.area, v.deck, v.selected);
         match t.phone {
             true => self.phone_deck(&v, &tools),
             false => self.tablet_deck(&v, &tools),
@@ -246,7 +267,7 @@ impl Painter {
             tool => PHONE_TOOLS
                 .iter()
                 .find(|(_, t)| *t == tool)
-                .map_or("TOOLS", |(label, _)| label),
+                .map_or("Tools", |(label, _)| label),
         };
         let picking = tools.tool == DeckTool::Pick;
         let (next, color) = match picking {
@@ -274,7 +295,7 @@ impl Painter {
         if v.area.height <= 0.0 {
             return;
         }
-        self.panel(v.area);
+        self.deck_frame(v.area, v.deck, v.selected);
         let inner = v.area.inset(self.px(6.0));
         let gap = self.px(6.0);
         if t.controller {
@@ -316,16 +337,17 @@ impl Painter {
         if d.track.is_none() {
             // The way to the library, where the eye is.
             let action = UiAction::Touch(TouchAction::LoadTo(v.deck));
-            let (load, _) = rest.split_left(self.px(150.0).min(rest.width), 0.0);
-            let load = Area::new(load.x, load.y, load.width, load.height);
-            self.tinted_button(load, "LOAD A TRACK", false, color, action);
+            let (load, _) = rest.split_left(self.px(130.0).min(rest.width), 0.0);
+            self.tiered(Tier::Text, |p| {
+                p.button(load, "Load a track", false, th().text, action)
+            });
             return;
         }
         // Little room: the time goes first, then the key.
         let (big, small, time_w, bpm_w) = match size {
-            Header::Small => (14.0, 10.0, 58.0, 50.0),
-            Header::Large => (18.0, 11.5, 76.0, 62.0),
-            Header::Huge => (25.0, 12.5, 104.0, 90.0),
+            Header::Small => (14.0, 10.0, 64.0, 56.0),
+            Header::Large => (18.0, 11.5, 84.0, 70.0),
+            Header::Huge => (25.0, 12.5, 116.0, 100.0),
         };
         // A title as large would only be a shorter one.
         let title = match size {
@@ -372,46 +394,27 @@ impl Painter {
         }
     }
 
-    /// The deck's letter: tap to select it.
+    /// The deck's cover (a placeholder without one): tap to select the deck. Which
+    /// deck it is shows in the panel's top edge, as on the desktop.
     fn deck_tile(&mut self, v: &DeckView<'_>, tile: Area) {
-        let color = th().decks[v.deck.index()];
-        let tile_rect =
-            Rect::new(tile.x, tile.y, tile.width, tile.height, color).rounded(self.px(6.0));
-        let ink = match v.selected {
-            true => {
-                self.push(tile_rect.gradient(darker(color, 0.7)));
-                ink_on(color)
-            }
-            false => {
-                self.push(tile_rect.stroke(self.px(1.5)));
-                color
-            }
-        };
-        self.bold(tile, deck_letter(v.deck), 20.0, ink, Align::Center);
+        let side = tile.width.min(tile.height);
+        let cover = Area::new(tile.x, tile.y + (tile.height - side) / 2.0, side, side);
+        self.art(cover, v.art.as_ref(), 4.0);
         let select = UiAction::Select(v.deck);
         self.hit(tile, super::Control::Button(select));
     }
 
-    /// The key, outlined when it mixes with the other deck's.
+    /// The key as text in its colour, with a green dot when it mixes with the other
+    /// deck's.
     fn key_chip(&mut self, chip: Area, k: KeyDisplay, notation: KeyNotation) {
-        let fill = key_color(k.key);
-        self.rounded(chip, self.px(4.0), fill);
+        let ink = mix(readable(key_color(k.key)), th().text, 0.3);
         if k.compatible {
-            let o = self.px(2.0);
-            self.push(
-                Rect::new(
-                    chip.x - o,
-                    chip.y - o,
-                    chip.width + 2.0 * o,
-                    chip.height + 2.0 * o,
-                    th().play,
-                )
-                .rounded(self.px(5.0))
-                .stroke(self.px(1.5)),
-            );
+            let d = self.px(6.0);
+            let dot = Area::new(chip.x, chip.y + (chip.height - d) / 2.0, d, d);
+            self.rounded(dot, d / 2.0, th().play);
         }
         let name = k.key.name(notation);
-        self.bold(chip, name, 12.0, ink_on(fill), Align::Center);
+        self.bold(chip, name, 15.0, ink, Align::Center);
     }
 
     /// The letter, then the title over the BPM, key and time: there is no room beside it.
@@ -462,13 +465,19 @@ impl Painter {
         self.bends(v, slow, fast);
     }
 
+    /// The bends, as one group when they touch.
     fn bends(&mut self, v: &DeckView<'_>, slow: Area, fast: Area) {
-        for (cell, icon, by) in [
-            (slow, Icon::Left, -KEY_NUDGE),
-            (fast, Icon::Right, KEY_NUDGE),
-        ] {
-            self.icon_button(cell, icon, false, th().text, UiAction::Nudge(v.deck, by));
-        }
+        let group = Area::new(slow.x, slow.y, fast.right() - slow.x, slow.height);
+        let slow = Area::new(slow.x, slow.y, group.width / 2.0, slow.height);
+        let fast = Area::new(slow.right(), fast.y, group.width / 2.0, fast.height);
+        self.segmented(group, |p| {
+            for (cell, icon, by) in [
+                (slow, Icon::Left, -KEY_NUDGE),
+                (fast, Icon::Right, KEY_NUDGE),
+            ] {
+                p.icon_button(cell, icon, false, th().text, UiAction::Nudge(v.deck, by));
+            }
+        });
     }
 
     fn cue_play_sync(&mut self, v: &DeckView<'_>, [cue, play, sync]: [Area; 3]) {
@@ -476,31 +485,39 @@ impl Painter {
         let playing = d.transport.is_moving();
         let cue_lit = d.track.is_some()
             && (d.transport == Transport::CuePreview || (!playing && d.position == d.cue));
-        self.button(cue, "CUE", cue_lit, th().cue, UiAction::Cue(deck));
+        // The hero pair, round as on the desktop.
+        let round = |a: Area| {
+            let d = a.width.min(a.height);
+            Area::new(a.centre_x() - d / 2.0, a.y + (a.height - d) / 2.0, d, d)
+        };
+        self.round_button(round(cue), "Cue", cue_lit, th().cue, UiAction::Cue(deck));
         let icon = match playing {
             true => Icon::Pause,
             false => Icon::Play,
         };
         let action = UiAction::Deck(deck, DeckAction::PlayPause);
-        self.icon_button(play, icon, playing, th().play, action);
+        self.round_icon_button(round(play), icon, playing, th().play, action);
         let label = match d.sync_master && d.sync_lock {
-            true => "MASTER",
-            false => "SYNC",
+            true => "Master",
+            false => "Sync",
         };
-        let color = th().decks[deck.index()];
-        self.button(sync, label, d.sync_lock, color, UiAction::Sync(deck));
+        self.segmented(sync, |p| {
+            p.button(sync, label, d.sync_lock, th().play, UiAction::Sync(deck))
+        });
     }
 
     pub(super) fn key_button(&mut self, v: &DeckView<'_>, area: Area) {
         let action = UiAction::Deck(v.deck, DeckAction::ToggleKeyLock);
-        self.button(area, "KEY", v.d.key_lock, th().key_lock, action);
+        self.segmented(area, |p| {
+            p.button(area, "Key", v.d.key_lock, th().key_lock, action)
+        });
     }
 
     pub(super) fn loop_label(v: &DeckView<'_>) -> String {
         let d = v.d;
         let active = d.loop_region.zip(d.grid).filter(|_| d.loop_active);
         let beats = active.map_or(v.loop_beats, |(r, g)| (r.len() / g.period) as f32);
-        format!("LOOP {}", beats_label(beats))
+        format!("Loop {}", beats_label(beats))
     }
 
     /// Halve, the auto loop, double.
@@ -518,63 +535,58 @@ impl Painter {
     fn loop_edges(&mut self, v: &DeckView<'_>, [start, end, again]: [Area; 3]) {
         let set = v.d.loop_in.is_some();
         for (cell, label, on, action) in [
-            (start, "IN", set, DeckAction::LoopIn),
-            (end, "OUT", false, DeckAction::LoopOut),
-            (again, "RELOOP", false, DeckAction::ReloopExit),
+            (start, "In", set, DeckAction::LoopIn),
+            (end, "Out", false, DeckAction::LoopOut),
+            (again, "Reloop", false, DeckAction::ReloopExit),
         ] {
             let action = UiAction::Deck(v.deck, action);
             self.button(cell, label, on, th().loops, action);
         }
     }
 
+    /// Two groups: ‹ Loop 4 › and In | Out | Reloop.
     fn touch_loops(&mut self, v: &DeckView<'_>, area: Area) {
-        let [halve, size, double, start, end, again] =
-            area.shares([0.9, 2.0, 0.9, 1.0, 1.0, 1.5], self.px(5.0));
-        self.auto_loop(v, [halve, size, double]);
-        self.loop_edges(v, [start, end, again]);
+        let [size_group, edge_group] = area.shares([3.8, 3.5], self.px(10.0));
+        self.segmented(size_group, |p| {
+            p.auto_loop(v, size_group.shares([0.9, 2.0, 0.9], 0.0));
+        });
+        self.segmented(edge_group, |p| {
+            p.loop_edges(v, edge_group.shares([1.0, 1.0, 1.5], 0.0));
+        });
     }
 
     /// SLIP and REV.
     pub(super) fn deck_modes(&mut self, v: &DeckView<'_>, [slip, reverse]: [Area; 2]) {
         let action = UiAction::Deck(v.deck, DeckAction::ToggleSlipMode);
-        self.button(slip, "SLIP", v.d.slip_mode, th().filter, action);
+        self.button(slip, "Slip", v.d.slip_mode, th().filter, action);
         let action = UiAction::Deck(v.deck, DeckAction::ToggleReverse);
-        self.button(reverse, "REV", v.d.reverse, th().warning, action);
+        self.button(reverse, "Rev", v.d.reverse, th().warning, action);
     }
 
+    /// A tab of the pads' tab strip: a text action, lit in the deck's colour.
     fn tool_tab(&mut self, area: Area, label: &str, active: bool, deck: DeckId, mode: PadMode) {
         let color = th().decks[deck.index()];
-        let ink = match active {
-            true => {
-                self.rounded(area, self.px(5.0), th().selected_row);
-                let line = self.px(3.0);
-                let under = Area::new(area.x, area.bottom() - line, area.width, line);
-                self.rounded(under, line / 2.0, color);
-                th().strong_text
-            }
-            false => {
-                self.rounded(area, self.px(5.0), th().well);
-                th().soft_text
-            }
-        };
-        self.bold(area, label, 11.0, ink, Align::Center);
         let action = UiAction::PadMode(deck, mode);
-        self.hit(area, super::Control::Button(action));
+        self.tiered(Tier::Text, |p| p.button(area, label, active, color, action));
     }
 
     /// What the pads' mode has besides pads, then SLIP and REV.
     fn pad_options(&mut self, v: &DeckView<'_>, tools: &DeckTools<'_>, area: Area) {
+        self.tiered(Tier::Text, |p| p.pad_options_in(v, tools, area));
+    }
+
+    fn pad_options_in(&mut self, v: &DeckView<'_>, tools: &DeckTools<'_>, area: Area) {
         let gap = self.px(5.0);
         let deck = v.deck;
         match v.pads.mode {
             PadMode::HotCue => {
                 let [edit, delete, slip, reverse] = area.shares([1.0; 4], gap);
                 let (edit_label, armed) = match tools.edit_armed {
-                    true => ("TAP A CUE", true),
-                    false => ("EDIT", false),
+                    true => ("Tap a cue", true),
+                    false => ("Edit", false),
                 };
                 let arm = UiAction::Touch(TouchAction::EditCue(deck));
-                self.tinted_button(edit, edit_label, armed, th().cue, arm);
+                self.button(edit, edit_label, armed, th().cue, arm);
                 self.delete_arm(v, delete);
                 self.deck_modes(v, [slip, reverse]);
             }
@@ -590,13 +602,13 @@ impl Painter {
                 let [level, sync, mode, delete] = area.shares([0.8, 1.0, 1.0, 1.1], gap);
                 self.small_knob(level, v.sampler.level, th().text, Slider::SamplerLevel);
                 let on = v.sampler.sync;
-                self.button(sync, "SYNC", on, th().play, UiAction::SamplerSync);
+                self.button(sync, "Sync", on, th().play, UiAction::SamplerSync);
                 let label = match v.pads.mode_armed {
-                    true => "PAD?",
-                    false => "MODE",
+                    true => "Pad?",
+                    false => "Mode",
                 };
                 let arm = UiAction::SamplerModeArm(deck);
-                self.tinted_button(mode, label, v.pads.mode_armed, th().cue, arm);
+                self.button(mode, label, v.pads.mode_armed, th().cue, arm);
                 self.delete_arm(v, delete);
                 if let Some(modes) = modes {
                     self.deck_modes(v, modes.shares([1.0, 1.0], gap));
@@ -611,19 +623,22 @@ impl Painter {
 
     fn delete_arm(&mut self, v: &DeckView<'_>, area: Area) {
         let label = match (v.pads.delete_armed, v.pads.mode) {
-            (true, PadMode::Sampler) => "PAD?",
-            (true, _) => "TAP A CUE",
-            (false, _) => "DELETE",
+            (true, PadMode::Sampler) => "Pad?",
+            (true, _) => "Tap a cue",
+            (false, _) => "Delete",
         };
         let armed = v.pads.delete_armed;
-        self.tinted_button(area, label, armed, th().danger, UiAction::DeleteArm(v.deck));
+        self.button(area, label, armed, th().danger, UiAction::DeleteArm(v.deck));
     }
 
     /// The eight pads, in two rows of four like a controller's.
     pub(super) fn touch_pads(&mut self, v: &DeckView<'_>, area: Area) {
-        for (i, pad) in self.grid::<4>(area, 2).into_iter().enumerate() {
-            self.pad(v, pad, i);
-        }
+        let cells = self.grid::<4>(area, 2);
+        self.tiered(Tier::Pad, |p| {
+            for (i, pad) in cells.into_iter().enumerate() {
+                p.pad(v, pad, i);
+            }
+        });
     }
 
     /// `rows` rows of `N` cells.
@@ -676,13 +691,13 @@ impl Painter {
         self.meter(meter, m.meters[MAIN_METER]);
         let cells = self.grid::<2>(area, 2);
         let ink = th().text;
-        self.knob(cells[0], "MAIN", s.main_level, false, ink, Slider::Main);
+        self.knob(cells[0], "Main", s.main_level, false, ink, Slider::Main);
         let phones = s.phones_level;
-        self.knob(cells[1], "PHONES", phones, false, ink, Slider::Phones);
+        self.knob(cells[1], "Phones", phones, false, ink, Slider::Phones);
         let cue = th().cue;
-        self.knob(cells[2], "CUE MIX", s.cue_mix, false, cue, Slider::CueMix);
+        self.knob(cells[2], "Cue mix", s.cue_mix, false, cue, Slider::CueMix);
         let split = cells[3].inset(self.px(6.0));
-        self.button(split, "SPLIT", s.split_cue, cue, UiAction::SplitCue);
+        self.button(split, "Split", s.split_cue, cue, UiAction::SplitCue);
     }
 
     fn phone_fx(&mut self, fx: &FxSnapshot, area: Area) {
@@ -733,8 +748,8 @@ impl Painter {
 
     fn fx_on(&mut self, fx: &FxSnapshot, area: Area) {
         let label = match fx.on {
-            true => "FX ON",
-            false => "FX OFF",
+            true => "FX on",
+            false => "FX off",
         };
         let action = UiAction::Fx(FxControl::ToggleOn);
         self.button(area, label, fx.on, fx_ink(fx), action);
@@ -761,7 +776,7 @@ impl Painter {
         let targets = [
             ("A", FxTarget::Deck(DeckId::A), th().decks[0]),
             ("B", FxTarget::Deck(DeckId::B), th().decks[1]),
-            ("MAIN", FxTarget::Main, th().text),
+            ("Main", FxTarget::Main, th().text),
         ];
         for (cell, (label, target, color)) in cells.into_iter().zip(targets) {
             let action = UiAction::Fx(FxControl::SetTarget(target));
@@ -773,7 +788,7 @@ impl Painter {
     fn fx_tap(&mut self, fx: &FxSnapshot, area: Area) {
         let [tap, bpm] = area.shares([1.3, 1.0], self.px(3.0));
         let cue = th().cue;
-        self.button(tap, "TAP", fx.tapped, cue, UiAction::Fx(FxControl::Tap));
+        self.button(tap, "Tap", fx.tapped, cue, UiAction::Fx(FxControl::Tap));
         let ink = match fx.tapped {
             true => th().cue,
             false => th().soft_text,
@@ -846,7 +861,9 @@ impl Painter {
         let ch = v.state.channel(deck);
         let color = th().decks[deck.index()];
         let (column, cue) = area.split_bottom(self.px(44.0).min(area.height * 0.28), self.px(4.0));
-        self.button(cue, "CUE", ch.pfl, th().cue, UiAction::Pfl(deck));
+        self.tiered(Tier::Text, |p| {
+            p.button(cue, "Cue", ch.pfl, th().cue, UiAction::Pfl(deck))
+        });
         let (letter, column) = column.split_top(self.px(16.0), self.px(2.0));
         self.bold(letter, deck_letter(deck), 12.0, color, Align::Center);
         let meter_w = self.px(6.0);
@@ -857,22 +874,32 @@ impl Painter {
         };
         self.meter(meter, v.meters[deck.index()]);
         let slider = Slider::Fader(deck);
-        self.fader(fader, ch.fader, false, false, th().text, slider);
+        self.fader(
+            fader,
+            ch.fader,
+            false,
+            false,
+            th().soft_text.with_alpha(0.45),
+            slider,
+        );
     }
 
     fn touch_master(&mut self, v: &MixerView<'_>, area: Area) {
         let m = &v.state.master;
         let gap = self.px(4.0);
         let (column, split) = area.split_bottom(self.px(44.0).min(area.height * 0.28), gap);
-        self.button(split, "SPLIT", m.split_cue, th().cue, UiAction::SplitCue);
+        let action = UiAction::SplitCue;
+        self.tiered(Tier::Text, |p| {
+            p.button(split, "Split", m.split_cue, th().cue, action)
+        });
         let h = (column.height * 0.25).min(self.px(82.0));
         let (column, mix) = column.split_bottom(h, gap);
         let (column, phones) = column.split_bottom(h, gap);
         let (main, meter) = column.split_top(h, gap);
         let ink = th().text;
-        self.knob(main, "MAIN", m.main_level, false, ink, Slider::Main);
-        self.knob(phones, "PHONES", m.phones_level, false, ink, Slider::Phones);
-        self.knob(mix, "CUE·MAIN", m.cue_mix, false, th().cue, Slider::CueMix);
+        self.knob(main, "Main", m.main_level, false, ink, Slider::Main);
+        self.knob(phones, "Phones", m.phones_level, false, ink, Slider::Phones);
+        self.knob(mix, "Cue mix", m.cue_mix, false, th().cue, Slider::CueMix);
         let w = self.px(8.0);
         let x = meter.centre_x() - w / 2.0;
         let meter = Area::new(x, meter.y, w, meter.height);
@@ -890,13 +917,14 @@ pub(super) fn fx_ink(fx: &FxSnapshot) -> dj_ui::Color {
 /// Label, value, colour and control of a channel's knobs, top to bottom.
 fn eq_knobs(deck: DeckId, v: &MixerView<'_>) -> [(&'static str, f32, dj_ui::Color, Slider); 5] {
     let ch = v.state.channel(deck);
-    let color = th().decks[deck.index()];
+    // Neutral: the arc shows the value; the deck's colour is for its edge.
+    let color = th().text;
     let filter = (ch.filter + 1.0) / 2.0;
     [
-        ("TRIM", ch.trim, th().text, Slider::Trim(deck)),
-        ("HI", ch.eq[2], color, Slider::Eq(deck, 2)),
-        ("MID", ch.eq[1], color, Slider::Eq(deck, 1)),
-        ("LOW", ch.eq[0], color, Slider::Eq(deck, 0)),
-        ("FILTER", filter, th().filter, Slider::Filter(deck)),
+        ("Trim", ch.trim, th().text, Slider::Trim(deck)),
+        ("High", ch.eq[2], color, Slider::Eq(deck, 2)),
+        ("Mid", ch.eq[1], color, Slider::Eq(deck, 1)),
+        ("Low", ch.eq[0], color, Slider::Eq(deck, 0)),
+        ("Filter", filter, th().filter, Slider::Filter(deck)),
     ]
 }

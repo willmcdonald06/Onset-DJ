@@ -694,6 +694,7 @@ fn toml_string(value: &str) -> String {
 /// Parse a `--waveform` value.
 pub fn parse_waveform_style(value: &str) -> Option<WaveformStyle> {
     match value.to_ascii_lowercase().as_str() {
+        "tone" | "deck" => Some(WaveformStyle::Tone),
         "spectrum" | "rgb" => Some(WaveformStyle::Spectrum),
         "bands" | "3band" | "three-band" => Some(WaveformStyle::ThreeBand),
         _ => None,
@@ -724,6 +725,7 @@ fn display_mode_name(mode: DisplayMode) -> &'static str {
 
 fn waveform_style_name(style: WaveformStyle) -> &'static str {
     match style {
+        WaveformStyle::Tone => "tone",
         WaveformStyle::Spectrum => "spectrum",
         WaveformStyle::ThreeBand => "bands",
     }
@@ -814,7 +816,7 @@ mod tests {
         );
         assert_eq!(parse_waveform_style("RGB"), Some(WaveformStyle::Spectrum));
         assert_eq!(parse_waveform_style("nope"), None);
-        assert_eq!(Settings::default().waveform, WaveformStyle::Spectrum);
+        assert_eq!(Settings::default().waveform, WaveformStyle::ThreeBand);
     }
 
     #[test]

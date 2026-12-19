@@ -26,7 +26,9 @@ mod resample;
 pub mod separate;
 pub mod stems;
 
-pub use decode::{DecodeStats, FileTags, LoadError, TrackInfo, decode_file, read_tags};
+pub use decode::{
+    Artwork, DecodeStats, FileTags, LoadError, TrackInfo, decode_file, read_artwork, read_tags,
+};
 
 /// File extensions the decoder handles, lower case.
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "aiff", "aif", "m4a", "mp4", "ogg"];

@@ -27,7 +27,7 @@ BUNDLED = [
      "third_party/signalsmith-stretch/LICENSE.txt"),
     ("Signalsmith Linear", "MIT", "https://github.com/Signalsmith-Audio/linear",
      "third_party/signalsmith-linear/LICENSE.txt"),
-    ("Noto Sans fonts", "OFL-1.1", "https://fonts.google.com/noto",
+    ("Inter font", "OFL-1.1", "https://github.com/rsms/inter",
      "crates/ui/assets/fonts/OFL.txt"),
 ]
 
