@@ -1,0 +1,66 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		D10000000000000000000F02 = {isa = PBXBuildFile; fileRef = D10000000000000000000F01; };
+		D10000000000000000000F01 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = Shell.m; sourceTree = "<group>"; };
+		D10000000000000000000F03 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Shell.h; sourceTree = "<group>"; };
+		D10000000000000000000001 = {isa = PBXBuildFile; fileRef = D10000000000000000000002; };
+		D10000000000000000000003 = {isa = PBXBuildFile; fileRef = D10000000000000000000004; };
+		D10000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		D10000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		D10000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		D10000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = OnsetDJ.xcconfig; sourceTree = "<group>"; };
+		D10000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-rust.sh"; sourceTree = "<group>"; };
+		D10000000000000000000008 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Onset DJ.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		D10000000000000000000009 = {isa = PBXGroup; children = (D1000000000000000000000A, D10000000000000000000006, D10000000000000000000007, D1000000000000000000000B); sourceTree = "<group>"; };
+		D1000000000000000000000A = {isa = PBXGroup; children = (D10000000000000000000002, D10000000000000000000F03, D10000000000000000000F01, D10000000000000000000005, D10000000000000000000004); path = OnsetDJ; sourceTree = "<group>"; };
+		D1000000000000000000000B = {isa = PBXGroup; children = (D10000000000000000000008); name = Products; sourceTree = "<group>"; };
+		D1000000000000000000000C = {isa = PBXNativeTarget; buildConfigurationList = D1000000000000000000000D; buildPhases = (D1000000000000000000000E, D1000000000000000000000F, D10000000000000000000010); buildRules = (); dependencies = (); name = OnsetDJ; productName = OnsetDJ; productReference = D10000000000000000000008; productType = "com.apple.product-type.application"; };
+		D10000000000000000000011 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2700; }; buildConfigurationList = D10000000000000000000012; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = D10000000000000000000009; productRefGroup = D1000000000000000000000B; projectDirPath = ""; projectRoot = ""; targets = (D1000000000000000000000C); };
+		D1000000000000000000000E = {isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); inputPaths = (); name = "Build Rust"; outputPaths = ("$(BUILT_PRODUCTS_DIR)/libdj_ios.a"); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/bash; shellScript = "\"$SRCROOT/build-rust.sh\"\n"; };
+		D1000000000000000000000F = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (D10000000000000000000001, D10000000000000000000F02); runOnlyForDeploymentPostprocessing = 0; };
+		D10000000000000000000010 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (D10000000000000000000003); runOnlyForDeploymentPostprocessing = 0; };
+		D10000000000000000000013 /* Debug */ = {isa = XCBuildConfiguration; baseConfigurationReference = D10000000000000000000006; buildSettings = {}; name = Debug; };
+		D10000000000000000000014 /* Release */ = {isa = XCBuildConfiguration; baseConfigurationReference = D10000000000000000000006; buildSettings = {}; name = Release; };
+		D10000000000000000000015 /* Debug */ = {isa = XCBuildConfiguration; baseConfigurationReference = D10000000000000000000006; buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = OnsetDJ/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ARCHS = arm64;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				LIBRARY_SEARCH_PATHS = "$(BUILT_PRODUCTS_DIR)";
+				OTHER_LDFLAGS = ("-ldj_ios", "-lc++", "-framework", UIKit, "-framework", Foundation, "-framework", CoreFoundation, "-framework", CoreGraphics, "-framework", Metal, "-framework", QuartzCore, "-framework", AudioToolbox, "-framework", AVFAudio, "-framework", CoreAudio, "-framework", CoreMIDI, "-framework", Security, "-framework", UniformTypeIdentifiers,);
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				GCC_OPTIMIZATION_LEVEL = 0; ONLY_ACTIVE_ARCH = YES; DEBUG_INFORMATION_FORMAT = dwarf;}; name = Debug; };
+		D10000000000000000000016 /* Release */ = {isa = XCBuildConfiguration; baseConfigurationReference = D10000000000000000000006; buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = OnsetDJ/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ARCHS = arm64;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				LIBRARY_SEARCH_PATHS = "$(BUILT_PRODUCTS_DIR)";
+				OTHER_LDFLAGS = ("-ldj_ios", "-lc++", "-framework", UIKit, "-framework", Foundation, "-framework", CoreFoundation, "-framework", CoreGraphics, "-framework", Metal, "-framework", QuartzCore, "-framework", AudioToolbox, "-framework", AVFAudio, "-framework", CoreAudio, "-framework", CoreMIDI, "-framework", Security, "-framework", UniformTypeIdentifiers,);
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; VALIDATE_PRODUCT = YES;}; name = Release; };
+		D10000000000000000000012 = {isa = XCConfigurationList; buildConfigurations = (D10000000000000000000013, D10000000000000000000014); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		D1000000000000000000000D = {isa = XCConfigurationList; buildConfigurations = (D10000000000000000000015, D10000000000000000000016); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+	};
+	rootObject = D10000000000000000000011;
+}

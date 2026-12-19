@@ -130,6 +130,14 @@ fn request_device(adapter: &wgpu::Adapter) -> anyhow::Result<(wgpu::Device, wgpu
     Ok(device)
 }
 
+/// How big the window's surface is. On iOS the inner size is only the safe area's.
+fn surface_size(window: &Window) -> winit::dpi::PhysicalSize<u32> {
+    match cfg!(target_os = "ios") {
+        true => window.outer_size(),
+        false => window.inner_size(),
+    }
+}
+
 /// Rendering to a window.
 pub struct Gpu {
     instance: wgpu::Instance,
@@ -159,7 +167,7 @@ impl Gpu {
         .context("no suitable GPU adapter")?;
         let (device, queue) = request_device(&adapter)?;
 
-        let size = window.inner_size();
+        let size = surface_size(&window);
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .context("surface not supported by adapter")?;
@@ -217,7 +225,7 @@ impl Gpu {
             caps.formats.contains(&self.config.format),
             "the window's surface changed format"
         );
-        let size = window.inner_size();
+        let size = surface_size(window);
         self.surface = Some(surface);
         self.resize(size.width.max(1), size.height.max(1));
         Ok(())

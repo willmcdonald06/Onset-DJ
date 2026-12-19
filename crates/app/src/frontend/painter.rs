@@ -28,6 +28,8 @@ pub struct Painter {
     pub pressed: Vec<UiAction>,
     /// Drawing into the popup layer, over everything else.
     popup: bool,
+    /// Drawing for fingers.
+    pub touch: bool,
 }
 
 /// Something drawn on a button instead of a label.
@@ -55,12 +57,21 @@ impl Painter {
             hits: Vec::new(),
             pressed,
             popup: false,
+            touch: false,
             cue_labels: Default::default(),
         }
     }
 
     pub fn px(&self, logical: f32) -> f32 {
         logical * self.scale
+    }
+
+    /// A size for the mouse, or for fingers.
+    pub fn finger(&self, mouse: f32, finger: f32) -> f32 {
+        match self.touch {
+            true => finger,
+            false => mouse,
+        }
     }
 
     pub fn push(&mut self, rect: Rect) {
@@ -206,11 +217,23 @@ impl Painter {
         }
     }
 
+    /// The size of a button's label. Fingers' buttons are tall, so there it is the width
+    /// that limits it.
+    fn button_text(&self, area: Area, label: &str) -> f32 {
+        let size = (area.height / self.scale * 0.36).clamp(9.0, 14.0);
+        if !self.touch {
+            return size;
+        }
+        let width = area.width / self.scale - 6.0;
+        let fits = width / (label.chars().count().max(1) as f32 * 0.7);
+        size.min(fits).max(7.0)
+    }
+
     /// A clickable button with a label. `on` lights it in `color`.
     pub fn button(&mut self, area: Area, label: &str, on: bool, color: Color, action: UiAction) {
         let held = self.pressed.contains(&action);
         let ink = self.button_body(area, on, color, held);
-        let size = (area.height / self.scale * 0.36).clamp(9.0, 14.0);
+        let size = self.button_text(area, label);
         self.bold(area, label, size, ink, Align::Center);
         self.hit(area, Control::Button(action));
     }
@@ -230,7 +253,7 @@ impl Painter {
             true => ink,
             false => readable(color),
         };
-        let size = (area.height / self.scale * 0.36).clamp(9.0, 14.0);
+        let size = self.button_text(area, label);
         self.bold(area, label, size, ink, Align::Center);
         self.hit(area, Control::Button(action));
     }
@@ -310,7 +333,13 @@ impl Painter {
         let dial = Area::new(area.centre_x() - d / 2.0, area.y, d, d);
         self.dial(dial, value, centred, color);
         let label_area = Area::new(area.x, dial.bottom(), area.width, label_h);
-        self.bold(label_area, label, 8.5, th().soft_text, Align::Center);
+        self.bold(
+            label_area,
+            label,
+            self.finger(8.5, 10.0),
+            th().soft_text,
+            Align::Center,
+        );
         self.hit(
             Area::new(area.x, area.y, area.width, d),
             Control::Slider(slider, Drag::Knob),
@@ -388,7 +417,7 @@ impl Painter {
     /// A horizontal fader with a centre detent: `value` 0..1, left to right, lit from the
     /// detent to the cap.
     pub fn horizontal_fader(&mut self, area: Area, value: f32, color: Color, slider: Slider) {
-        let cap_w = self.px(16.0);
+        let cap_w = self.px(self.finger(16.0, 34.0));
         let slot_h = self.px(4.0);
         let travel = (area.width - cap_w).max(1.0);
         let left = area.x + cap_w / 2.0;
@@ -431,7 +460,7 @@ impl Painter {
         color: Color,
         slider: Slider,
     ) {
-        let cap_h = self.px(16.0);
+        let cap_h = self.px(self.finger(16.0, 28.0));
         let slot_w = self.px(4.0);
         let travel = (area.height - cap_h).max(1.0);
         let top = area.y + cap_h / 2.0;
@@ -465,7 +494,7 @@ impl Painter {
         };
         let (y0, y1) = (from.min(to), from.max(to));
         self.rounded(Area::new(slot.x, y0, slot_w, y1 - y0), slot_w / 2.0, color);
-        let cap_w = (area.width - self.px(6.0)).min(self.px(34.0));
+        let cap_w = (area.width - self.px(6.0)).min(self.px(self.finger(34.0, 46.0)));
         let cap = Area::new(
             area.centre_x() - cap_w / 2.0,
             cy - cap_h / 2.0,

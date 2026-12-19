@@ -8,8 +8,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-pattern='\bif\b[^{]*\{[^}]*\}\s*else\s*\{[^}]*\}'
-if matches=$(grep -rnP --include='*.rs' "$pattern" crates); then
+# Not grep -P: macOS's grep doesn't have it.
+# shellcheck disable=SC2016
+pattern='print "$ARGV:$.: $_" if /\bif\b[^{]*\{[^}]*\}\s*else\s*\{[^}]*\}/; close ARGV if eof'
+matches=$(find crates -name '*.rs' -print0 | xargs -0 perl -ne "$pattern")
+if [ -n "$matches" ]; then
     echo "error: one-line if/else expressions are not allowed (use a block or match):"
     echo "$matches"
     exit 1

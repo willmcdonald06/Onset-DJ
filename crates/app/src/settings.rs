@@ -38,11 +38,10 @@ impl Default for SamplerBank {
 }
 
 /// How the main screen is laid out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayMode {
     /// Full-width waveforms stacked on top, deck panels and mixer below, browser at
     /// the bottom.
-    #[default]
     Classic,
     /// Waveforms running top to bottom, side by side between the deck panels (as in
     /// Serato's vertical layout).
@@ -52,14 +51,30 @@ pub enum DisplayMode {
     /// Four decks: four full-width waveforms stacked on top, compact deck panels two
     /// a side around a four-channel mixer (as in Rekordbox's 4 Deck Horizontal).
     FourDeck,
+    /// For fingers: large controls for two decks; the library takes their place while it
+    /// is open.
+    Touch,
 }
 
+impl Default for DisplayMode {
+    fn default() -> Self {
+        match TOUCH_DEVICE {
+            true => Self::Touch,
+            false => Self::Classic,
+        }
+    }
+}
+
+/// Phones and tablets.
+const TOUCH_DEVICE: bool = cfg!(any(target_os = "ios", target_os = "android"));
+
 impl DisplayMode {
-    pub const ALL: [DisplayMode; 4] = [
+    pub const ALL: [DisplayMode; 5] = [
         DisplayMode::Classic,
         DisplayMode::Vertical,
         DisplayMode::Browse,
         DisplayMode::FourDeck,
+        DisplayMode::Touch,
     ];
 
     /// How many decks the layout shows.
@@ -67,6 +82,30 @@ impl DisplayMode {
         match self {
             DisplayMode::FourDeck => 4,
             _ => 2,
+        }
+    }
+}
+
+/// What the touch layout shows besides the waveforms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TouchView {
+    /// What fits: the controller's view while one is connected.
+    #[default]
+    Auto,
+    /// Everything there is to play with, on screen.
+    Controls,
+    /// What a controller doesn't have: a screen's worth of waveforms and indicators.
+    Controller,
+}
+
+impl TouchView {
+    pub const ALL: [TouchView; 3] = [TouchView::Auto, TouchView::Controls, TouchView::Controller];
+
+    fn name(self) -> &'static str {
+        match self {
+            TouchView::Auto => "auto",
+            TouchView::Controls => "controls",
+            TouchView::Controller => "controller",
         }
     }
 }
@@ -121,6 +160,7 @@ pub struct Settings {
     /// A built-in theme or a theme file's name.
     pub theme: String,
     pub display_mode: DisplayMode,
+    pub touch_view: TouchView,
     /// Substring of the output device's name; `None` for the system default.
     pub audio_device: Option<String>,
     /// Period size in frames; `None` for the device's default.
@@ -154,6 +194,7 @@ impl Default for Settings {
             waveform: WaveformStyle::default(),
             theme: "dark".to_string(),
             display_mode: DisplayMode::default(),
+            touch_view: TouchView::default(),
             audio_device: audio.device,
             buffer_frames: audio.buffer_frames,
             sample_rate: audio.sample_rate,
@@ -349,8 +390,10 @@ impl Settings {
              # catppuccin-mocha, catppuccin-latte, everforest, nord, dracula,\n\
              # tokyo-night, solarized-dark, rose-pine) or a file in themes/.\n\
              theme = {theme}\n\
-             # \"classic\", \"vertical\", \"browse\" or \"four\" (4 decks).\n\
-             layout = \"{layout}\"\n\
+             # \"classic\", \"vertical\", \"browse\", \"four\" (4 decks) or \"touch\".\n\
+             {layout_key} = \"{layout}\"\n\
+             # The touch layout: \"controls\", \"controller\" (for playing on one) or \"auto\".\n\
+             touch_view = \"{touch_view}\"\n\
              \n\
              [sampler]\n\
              # One file per slot (\"\" for empty), and one-shot, gate or loop.\n\
@@ -379,7 +422,9 @@ impl Settings {
             stems = self.analysis.stems,
             quality = quality_name(self.analysis.quality),
             gpu = self.analysis.gpu,
+            layout_key = LAYOUT_KEY,
             layout = display_mode_name(self.display_mode),
+            touch_view = self.touch_view.name(),
             notation = key_notation_name(self.key_notation),
             waveform = waveform_style_name(self.waveform),
             theme = toml_string(&self.theme),
@@ -478,7 +523,16 @@ struct DisplayFile {
     waveform: Option<String>,
     theme: Option<String>,
     layout: Option<String>,
+    /// The layout on phones and tablets. Not [`LAYOUT_KEY`] everywhere: they had the
+    /// desktop's layout, and saved it, before there was one for them.
+    mobile_layout: Option<String>,
+    touch_view: Option<String>,
 }
+
+const LAYOUT_KEY: &str = match TOUCH_DEVICE {
+    true => "mobile_layout",
+    false => "layout",
+};
 
 impl File {
     /// The settings, and a message for each value that couldn't be used.
@@ -486,6 +540,10 @@ impl File {
         let mut s = Settings::default();
         let mut problems = Vec::new();
         s.audio_device = self.audio.device.filter(|name| !name.trim().is_empty());
+        if cfg!(target_os = "ios") {
+            // Saved before it could be chosen.
+            s.audio_device = s.audio_device.filter(|name| name == dj_audio_io::SPEAKERS);
+        }
         match self.audio.buffer {
             Some(0) => s.buffer_frames = None,
             Some(frames) if (16..=8192).contains(&frames) => s.buffer_frames = Some(frames),
@@ -547,12 +605,22 @@ impl File {
             .folders
             .into_iter()
             .filter(|p| !p.trim().is_empty())
-            .map(PathBuf::from)
+            .map(|p| dj_platform::relocate(PathBuf::from(p)))
             .collect();
-        if let Some(name) = self.display.layout {
+        let layout = match TOUCH_DEVICE {
+            true => self.display.mobile_layout,
+            false => self.display.layout,
+        };
+        if let Some(name) = layout {
             match parse_display_mode(&name) {
                 Some(mode) => s.display_mode = mode,
-                None => problems.push(format!("layout = {name:?} isn't known")),
+                None => problems.push(format!("{LAYOUT_KEY} = {name:?} isn't known")),
+            }
+        }
+        if let Some(name) = self.display.touch_view {
+            match TouchView::ALL.into_iter().find(|v| v.name() == name) {
+                Some(view) => s.touch_view = view,
+                None => problems.push(format!("touch_view = {name:?} isn't known")),
             }
         }
         if let Some(name) = self.display.key_notation {
@@ -572,7 +640,7 @@ impl File {
         }
         for (slot, path) in s.sampler.paths.iter_mut().zip(&self.sampler.slots) {
             if !path.is_empty() {
-                *slot = Some(PathBuf::from(path));
+                *slot = Some(dj_platform::relocate(PathBuf::from(path)));
             }
         }
         for (slot, name) in s.sampler.modes.iter_mut().zip(&self.sampler.modes) {
@@ -639,6 +707,7 @@ pub fn parse_display_mode(value: &str) -> Option<DisplayMode> {
         "vertical" => Some(DisplayMode::Vertical),
         "browse" | "library" | "prepare" => Some(DisplayMode::Browse),
         "four" | "4deck" | "4-deck" | "four-deck" | "4" => Some(DisplayMode::FourDeck),
+        "touch" => Some(DisplayMode::Touch),
         _ => None,
     }
 }
@@ -649,6 +718,7 @@ fn display_mode_name(mode: DisplayMode) -> &'static str {
         DisplayMode::Vertical => "vertical",
         DisplayMode::Browse => "browse",
         DisplayMode::FourDeck => "four",
+        DisplayMode::Touch => "touch",
     }
 }
 
@@ -755,6 +825,7 @@ mod tests {
             waveform: WaveformStyle::ThreeBand,
             theme: "my \"own\"".to_string(),
             display_mode: DisplayMode::Vertical,
+            touch_view: TouchView::Controller,
             audio_device: Some("DJ-505 \"USB\"".to_string()),
             buffer_frames: None,
             sample_rate: 44_100,

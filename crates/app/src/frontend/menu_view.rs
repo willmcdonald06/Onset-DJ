@@ -106,6 +106,7 @@ pub struct MenuView<'a> {
 
 const WIDTH: f32 = 236.0;
 const LINE: f32 = 26.0;
+const FINGER_LINE: f32 = 42.0;
 const SEPARATOR: f32 = 9.0;
 const HEADING: f32 = 28.0;
 const PAD: f32 = 5.0;
@@ -114,7 +115,7 @@ impl Painter {
     pub fn context_menu(&mut self, layout: &Layout, v: MenuView<'_>) {
         self.popup(|p| {
             let width = p.px(WIDTH);
-            let height = p.menu_height(v.entries) + p.px(HEADING);
+            let height = p.menu_height(v.entries, layout) + p.px(HEADING);
             let (x, y) = keep_on_screen(v.menu.at, width, height, layout);
             let column = Area::new(x, y, width, height);
             p.menu_box(column);
@@ -126,9 +127,10 @@ impl Painter {
             );
             p.bold(heading, v.title, 10.5, th().soft_text, Align::Left);
             let mut sub_at = None;
+            let line = p.menu_line_height(v.entries, layout);
             let mut line_y = y + p.px(HEADING);
             for entry in v.entries {
-                let h = p.menu_line(column, line_y, entry, v.menu.hover);
+                let h = p.menu_line(column, (line_y, line), entry, v.menu.hover);
                 if matches!(entry.item, Some(MenuItem::AddTo(kind)) if v.menu.sub == Some(kind)) {
                     sub_at = Some(line_y - p.px(PAD));
                 }
@@ -138,7 +140,7 @@ impl Painter {
                 return;
             };
             // The submenu beside the line that opened it: to the right if it fits.
-            let sub_h = p.menu_height(v.sub);
+            let sub_h = p.menu_height(v.sub, layout);
             let gap = p.px(2.0);
             let sub_x = match column.right() + gap + width <= layout.width {
                 true => column.right() + gap,
@@ -147,22 +149,33 @@ impl Painter {
             let sub_y = sub_y.min(layout.height - sub_h).max(0.0);
             let sub = Area::new(sub_x, sub_y, width, sub_h);
             p.menu_box(sub);
+            let line = p.menu_line_height(v.sub, layout);
             let mut line_y = sub_y + p.px(PAD);
             for entry in v.sub {
-                line_y += p.menu_line(sub, line_y, entry, v.menu.hover);
+                line_y += p.menu_line(sub, (line_y, line), entry, v.menu.hover);
             }
         });
     }
 
-    fn menu_height(&self, entries: &[Entry]) -> f32 {
+    /// The height of a line: less where all of them wouldn't fit.
+    fn menu_line_height(&self, entries: &[Entry], layout: &Layout) -> f32 {
+        let lines = entries.iter().filter(|e| e.item.is_some()).count();
+        let others = self.px((entries.len() - lines) as f32 * SEPARATOR + HEADING + 2.0 * PAD);
+        let room = (layout.height - others) / lines.max(1) as f32;
+        let least = self.px(LINE);
+        self.px(self.finger(LINE, FINGER_LINE)).min(room).max(least)
+    }
+
+    fn menu_height(&self, entries: &[Entry], layout: &Layout) -> f32 {
+        let line = self.menu_line_height(entries, layout);
         let lines: f32 = entries
             .iter()
             .map(|e| match e.item {
-                Some(_) => LINE,
-                None => SEPARATOR,
+                Some(_) => line,
+                None => self.px(SEPARATOR),
             })
             .sum();
-        self.px(lines + 2.0 * PAD)
+        lines + self.px(2.0 * PAD)
     }
 
     pub fn menu_box(&mut self, area: Area) {
@@ -191,8 +204,14 @@ impl Painter {
         self.hit(area, Control::MenuBackground);
     }
 
-    /// One line at `y` in `column`; returns its height.
-    fn menu_line(&mut self, column: Area, y: f32, entry: &Entry, hover: Option<MenuItem>) -> f32 {
+    /// One line at `y`, `h` tall, in `column`; returns its height.
+    fn menu_line(
+        &mut self,
+        column: Area,
+        (y, h): (f32, f32),
+        entry: &Entry,
+        hover: Option<MenuItem>,
+    ) -> f32 {
         let Some(item) = entry.item else {
             let h = self.px(SEPARATOR);
             let line = Area::new(
@@ -204,7 +223,6 @@ impl Painter {
             self.fill(line, th().line);
             return h;
         };
-        let h = self.px(LINE);
         let area = Area::new(
             column.x + self.px(PAD),
             y,
@@ -234,7 +252,13 @@ impl Painter {
             }
             false => (rest, rest),
         };
-        self.label(label, &entry.label, 11.5, ink, Align::Left);
+        self.label(
+            label,
+            &entry.label,
+            self.finger(11.5, 14.0),
+            ink,
+            Align::Left,
+        );
         if !entry.detail.is_empty() {
             self.label(right, &entry.detail, 10.0, th().soft_text, Align::Right);
         }

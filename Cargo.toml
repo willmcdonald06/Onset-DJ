@@ -58,6 +58,10 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 glyphon = "0.12"
 libc = "0.2"
 dunce = "1"
+# iOS
+objc2 = "0.6"
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionRoute", "AVAudioSessionTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",

@@ -175,6 +175,9 @@ impl SessionFile {
         session
             .decks
             .retain(|d| d.deck < DECKS && d.seconds.is_finite() && d.rate.is_finite());
+        for deck in &mut session.decks {
+            deck.path = dj_platform::relocate(std::mem::take(&mut deck.path));
+        }
         (!session.decks.is_empty()).then_some(session)
     }
 

@@ -45,6 +45,7 @@
 use dj_engine::{DECKS, DeckId};
 use dj_ui::FrameSize;
 
+use super::touch_layout::{self, Opened, TouchAreas};
 use crate::settings::DisplayMode;
 
 /// A rectangle in physical pixels.
@@ -103,19 +104,6 @@ impl Area {
             (self.height - height - gap).max(0.0),
         );
         (top, rest)
-    }
-
-    /// The rest above a `gap`, and the bottom `height` of this area.
-    pub fn split_bottom(&self, height: f32, gap: f32) -> (Self, Self) {
-        let height = height.min(self.height);
-        let bottom = Self::new(self.x, self.bottom() - height, self.width, height);
-        let rest = Self::new(
-            self.x,
-            self.y,
-            self.width,
-            (self.height - height - gap).max(0.0),
-        );
-        (rest, bottom)
     }
 
     /// The left `width` of this area, and the rest after a `gap`.
@@ -177,6 +165,8 @@ pub struct Layout {
     /// Zero-sized in browse mode.
     pub mixer: Area,
     pub browser: Area,
+    /// The touch layout's own.
+    pub touch: Option<TouchAreas>,
 }
 
 /// Logical heights.
@@ -201,7 +191,7 @@ const VERTICAL_DECK_WIDTH: f32 = 482.0;
 /// Four decks: the compact deck panels' height range, and the mixer's width.
 const COMPACT_DECK: (f32, f32) = (112.0, 200.0);
 const FOUR_MIXER_WIDTH: f32 = 372.0;
-const NONE: Area = Area::new(0.0, 0.0, 0.0, 0.0);
+pub const NONE: Area = Area::new(0.0, 0.0, 0.0, 0.0);
 
 impl Layout {
     pub fn new(size: FrameSize, mode: DisplayMode) -> Self {
@@ -221,8 +211,10 @@ impl Layout {
             decks: [NONE; DECKS],
             mixer: Area::new(0.0, 0.0, 0.0, 0.0),
             browser: Area::new(0.0, 0.0, 0.0, 0.0),
+            touch: None,
         };
         match mode {
+            DisplayMode::Touch => return touch_layout::layout(size, Opened::default()),
             DisplayMode::Classic => {
                 // Waveforms grow with the window, within limits; the browser gets the
                 // rest. On a short screen they give way to keep the browser usable.
@@ -338,12 +330,12 @@ impl Layout {
 
     /// Whether the waveforms run top to bottom.
     pub fn vertical(&self) -> bool {
-        self.mode == DisplayMode::Vertical
+        self.mode == DisplayMode::Vertical || self.touch.is_some_and(|t| t.vertical)
     }
 
     /// Whether the full deck panels and the mixer are shown.
     pub fn full_decks(&self) -> bool {
-        self.mode != DisplayMode::Browse
+        self.mode != DisplayMode::Browse && !self.touch.is_some_and(|t| t.library)
     }
 
     /// Whether the deck panels are the four-deck layout's compact ones.
@@ -356,6 +348,15 @@ impl Layout {
         match self.mode.deck_count() {
             4 => &DeckId::ALL,
             _ => &DeckId::PAIR,
+        }
+    }
+
+    /// How much of the time zoomed to is shown: a phone's short lanes have less of it, so
+    /// that beats don't run together.
+    pub fn zoom_share(&self) -> f64 {
+        match self.touch.is_some_and(|t| t.vertical) {
+            true => 0.45,
+            false => 1.0,
         }
     }
 
@@ -417,7 +418,11 @@ mod tests {
     #[test]
     fn every_mode_fits_without_overlaps() {
         for size in [(1280, 800), (1920, 1080), (1024, 600)] {
+            // The touch layout is tested on its own.
             for mode in DisplayMode::ALL {
+                if mode == DisplayMode::Touch {
+                    continue;
+                }
                 let layout = Layout::new(
                     FrameSize {
                         width: size.0,

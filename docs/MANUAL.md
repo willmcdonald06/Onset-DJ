@@ -50,6 +50,35 @@ keeps playing. In per-deck output mode, C goes out with A on outputs 1–2 and D
 on 3–4. MIDI-learn mappings can target decks C and D (`deck c play`); the built-in
 DJ-505 mapping drives A and B.
 
+## Touch
+
+iPads and iPhones start with the **Touch** layout; anywhere else it is under Settings →
+Layout, or `--layout touch`. The waveforms are full width and stacked as always, with two
+decks and the mixer at sizes fingers hit. **LIBRARY** opens the library over the decks and
+mixer, leaving a strip per deck with its track, CUE, PLAY and SYNC; **FX** opens the beat
+FX. On a phone the waveforms run downwards in the middle, between the faders, with a deck at
+each side; the EQ, loops, FX and main levels are among the deck's tools: tap the tool's name to
+pick another.
+
+- Faders move as far as the finger does, so touching one never makes it jump. Double-tap
+  resets.
+- Spread or close two fingers on a waveform to zoom. Drag it with one to scratch.
+- Flick the track list and the sidebar to scroll them. Tap a track to choose it, tap it
+  twice to load it on the selected deck, drag it sideways to carry it to a deck or a crate,
+  or rest on it for its menu. Stars rate the chosen track (not on a phone).
+- **EDIT**, then a hot cue, names and colours it.
+
+With a controller connected it changes to the **controller view**: larger waveforms, the beat
+FX and pads to read, and only what controllers tend to have no buttons for. It changes back
+when the controller goes, and while MIDI learn needs the controls. **CONTROLS** in the top bar
+brings them back by hand, and Settings → Display → Touch layout's view keeps either one.
+On a phone it is only waveforms with a strip for each deck, like a CDJ's screen: **MENU** has
+the rest, and the effect's name at the bottom opens it too.
+Pressing the controller's browse knob (or **B**) opens and closes the library; turning it opens
+it too, and BACK closes it.
+
+## Using it
+
 Everything works with a mouse or a single-finger touch. Drag knobs up or down; drag
 faders; double-click either to reset it. Click an overview strip to move the playhead
 there, or a deck letter to select the deck. Drag a scrolling waveform to scratch it, like a
@@ -78,7 +107,7 @@ report anything that feels wrong.
 
 - **Decks:** PLAY (SHIFT: reverse), CUE (SHIFT: back to the start), BEAT SYNC (SHIFT: tempo
   range), tempo fader, jog wheels (top: scratch, side: bend, SHIFT + top: search).
-- **Loops:** IN, OUT, RELOOP/EXIT (SHIFT: 4-beat loop), CUE/LOOP CALL ◂ ▸ halve and double
+- **Loops:** IN, OUT, 4BEAT/EXIT (SHIFT: reloop), CUE/LOOP CALL ◂ ▸ halve and double
   (SHIFT: 4 beats back or forward).
 - **Pads:** HOT CUE (SHIFT + pad clears), PAD FX 1 and BEAT LOOP as rolls, BEAT JUMP,
   SAMPLER, KEYBOARD and PAD FX 2 as stems, KEY SHIFT as beatgrid fixes. The pads on screen
@@ -91,7 +120,9 @@ report anything that feels wrong.
   Fader do nothing here.
 
 Its sound card has the main mix on outputs 1–2 and headphones on 3–4, as Onset expects: pick
-it in Settings → Audio.
+it in Settings → Audio. On an iPad or iPhone it has the sound as soon as it is plugged in; to
+hear the built-in speakers instead, set Settings → Audio → Output device to **Built-in
+speakers**. There are no headphone outputs then: iOS plays on one or the other.
 
 ## Roland DJ-505
 

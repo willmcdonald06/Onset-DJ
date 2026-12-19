@@ -10,6 +10,7 @@
 //! Not RT-safe; runs on the main thread.
 
 mod gpu;
+mod insets;
 mod rects;
 mod scene;
 mod text;
@@ -153,6 +154,12 @@ pub trait Delegate {
     /// The app is leaving the screen (phones and tablets). Its fingers are gone, and it
     /// may be ended without another word, so anything worth keeping should be saved.
     fn on_suspend(&mut self) {}
+    /// The system is running out of memory (phones and tablets).
+    fn on_memory_warning(&mut self) {}
+    /// Text can be typed now, so there should be a keyboard (phones and tablets).
+    fn wants_text(&self) -> bool {
+        false
+    }
     /// The app is quitting as asked (not because something failed).
     fn on_exit(&mut self) {}
 }
@@ -243,6 +250,9 @@ pub fn run_on<D: Delegate>(
         hover_at: None,
         dropped: Vec::new(),
         hidden: false,
+        insets: insets::Insets::default(),
+        keyboard: false,
+        keyboard_seen: false,
         last_tick: Instant::now(),
         retry_at: None,
         failed_frames: 0,
@@ -272,6 +282,11 @@ struct App<D> {
     dropped: Vec<PathBuf>,
     /// In the background: ticking, but not drawing.
     hidden: bool,
+    /// As of the last frame.
+    insets: insets::Insets,
+    /// An on-screen keyboard was asked for, and whether it has come up.
+    keyboard: bool,
+    keyboard_seen: bool,
     last_tick: Instant,
     /// The last frame couldn't be shown: when to try the next.
     retry_at: Option<Instant>,
@@ -286,6 +301,13 @@ const MAX_FAILED_FRAMES: u32 = 300;
 pub const TICK: Duration = Duration::from_millis(50);
 /// How long to wait when a frame couldn't be shown: nothing else paces the loop then.
 const FRAME_RETRY: Duration = Duration::from_millis(16);
+/// iOS draws in the pass of the loop that asks for it, and the screen paces that, but the
+/// loop itself would spin. Short enough for 120 frames a second.
+#[cfg(target_os = "ios")]
+const PASS: Duration = Duration::from_millis(4);
+/// How long iOS leaves an app to stop using the graphics card, with room to spare.
+#[cfg(target_os = "ios")]
+const GPU_WAIT: Duration = Duration::from_secs(3);
 /// The smallest window the layout works in (logical pixels).
 const MIN_WINDOW: (u32, u32) = (800, 500);
 
@@ -315,6 +337,15 @@ impl<D: Delegate> App<D> {
             let id = self.config.app_id.as_str();
             attributes = WindowAttributesExtWayland::with_name(attributes, id, id);
             attributes = WindowAttributesExtX11::with_name(attributes, id, id);
+        }
+        #[cfg(target_os = "ios")]
+        {
+            use winit::platform::ios::{ScreenEdge, ValidOrientations, WindowAttributesExtIOS};
+            attributes = attributes.with_valid_orientations(ValidOrientations::Landscape);
+            // A swipe from an edge is more likely meant for a fader there.
+            attributes = attributes
+                .with_prefers_status_bar_hidden(true)
+                .with_preferred_screen_edges_deferring_system_gestures(ScreenEdge::ALL);
         }
         if self.config.fullscreen {
             attributes =
@@ -365,6 +396,26 @@ impl<D: Delegate> App<D> {
         }
     }
 
+    /// Show the on-screen keyboard while there's text to type, where there is one.
+    fn show_keyboard(&mut self, event_loop: &ActiveEventLoop) {
+        let up = dj_platform::keyboard_height() > 0.0;
+        if self.keyboard && self.keyboard_seen && !up {
+            // Put away with its own key: done typing, or it couldn't be had back.
+            self.keyboard_seen = false;
+            let key = Key::Enter;
+            self.send(event_loop, Input::KeyDown { key, repeat: false });
+            self.send(event_loop, Input::KeyUp { key });
+        }
+        let wanted = self.delegate.wants_text();
+        if cfg!(any(target_os = "ios", target_os = "android")) && wanted != self.keyboard {
+            self.keyboard = wanted;
+            if let Some(window) = &self.window {
+                window.set_ime_allowed(wanted);
+            }
+        }
+        self.keyboard_seen = self.keyboard && up;
+    }
+
     fn tick(&mut self) {
         self.last_tick = Instant::now();
         self.delegate.tick();
@@ -405,6 +456,7 @@ impl<D: Delegate> ApplicationHandler for App<D> {
             Some(window) => self.resume(event_loop, &window),
             None => self.create_window(event_loop),
         };
+        dj_platform::set_background(false);
         match result {
             Ok(()) => {
                 self.hidden = false;
@@ -416,6 +468,8 @@ impl<D: Delegate> ApplicationHandler for App<D> {
     }
 
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        // Before it goes to the background, if it does.
+        dj_platform::set_background(true);
         self.delegate.on_suspend();
         // Android takes the window's surface away. On iOS this only means the app isn't
         // in front (a call, Control Centre): it stays on screen until it's occluded.
@@ -425,6 +479,11 @@ impl<D: Delegate> ApplicationHandler for App<D> {
                 gpu.suspend();
             }
         }
+    }
+
+    fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
+        tracing::warn!("the system is short of memory");
+        self.delegate.on_memory_warning();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -437,7 +496,13 @@ impl<D: Delegate> ApplicationHandler for App<D> {
             }
             // In the background, where iOS ends apps that draw. (On desktops an occluded
             // window may still be captured, by streaming software say.)
-            WindowEvent::Occluded(occluded) if cfg!(target_os = "ios") => self.hidden = occluded,
+            #[cfg(target_os = "ios")]
+            WindowEvent::Occluded(occluded) => {
+                self.hidden = occluded;
+                if occluded && !dj_platform::wait_for_gpu_work(GPU_WAIT) {
+                    tracing::warn!("still using the graphics card in the background");
+                }
+            }
             // F11 toggles fullscreen, handled here as it is the window's business.
             WindowEvent::KeyboardInput { event, .. }
                 if event.logical_key == WinitKey::Named(NamedKey::F11) =>
@@ -470,7 +535,7 @@ impl<D: Delegate> ApplicationHandler for App<D> {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x as f32, position.y as f32);
+                self.cursor = self.insets.inside((position.x as f32, position.y as f32));
                 let (x, y) = self.cursor;
                 let id = PointerId::Mouse;
                 self.send(event_loop, Input::PointerMove { id, x, y });
@@ -506,7 +571,8 @@ impl<D: Delegate> ApplicationHandler for App<D> {
                 self.send(event_loop, Input::Scroll { x, y, lines });
             }
             WindowEvent::Touch(touch) => {
-                let (x, y) = (touch.location.x as f32, touch.location.y as f32);
+                let at = (touch.location.x as f32, touch.location.y as f32);
+                let (x, y) = self.insets.inside(at);
                 let id = PointerId::Touch(touch.id);
                 let input = match touch.phase {
                     TouchPhase::Started => Input::PointerDown { id, x, y },
@@ -539,16 +605,20 @@ impl<D: Delegate> ApplicationHandler for App<D> {
                 let Some(gpu) = self.gpu.as_mut() else {
                     return;
                 };
-                let (width, height) = gpu.size();
+                if let Some(window) = &self.window {
+                    self.insets = insets::Insets::of(window);
+                }
+                let (width, height) = self.insets.shrink(gpu.size());
                 let scale = self
                     .window
                     .as_ref()
                     .map_or(1.0, |w| w.scale_factor() as f32);
-                let scene = self.delegate.scene(FrameSize {
+                let mut scene = self.delegate.scene(FrameSize {
                     width,
                     height,
                     scale,
                 });
+                self.insets.place(&mut scene, width as f32);
                 // One bad frame (a surface mid-resize, say) shouldn't end the app; only
                 // give up if nothing renders for a while.
                 self.retry_at = None;
@@ -586,14 +656,22 @@ impl<D: Delegate> ApplicationHandler for App<D> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.send_files(event_loop);
+        self.show_keyboard(event_loop);
         // Frames tick too, so this is for when there are none.
-        if self.last_tick.elapsed() >= TICK {
+        if self.window.is_some() && self.last_tick.elapsed() >= TICK {
             self.tick();
         }
         let wait = match (self.hidden, self.retry_at) {
             (true, _) => Some(self.last_tick + TICK),
             (false, Some(at)) if at > Instant::now() => Some(at),
             (false, _) => None,
+        };
+        #[cfg(target_os = "ios")]
+        let wait = {
+            if let (None, Some(window)) = (wait, self.window.as_ref()) {
+                window.request_redraw();
+            }
+            wait.or(Some(Instant::now() + PASS))
         };
         match (wait, self.window.as_ref()) {
             (Some(at), _) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
@@ -619,6 +697,8 @@ fn translate_key(event: &KeyEvent) -> Option<Input> {
         WinitKey::Named(NamedKey::PageUp) => Key::PageUp,
         WinitKey::Named(NamedKey::PageDown) => Key::PageDown,
         WinitKey::Named(NamedKey::Backspace) => Key::Backspace,
+        // How iOS's on-screen keyboard says it.
+        WinitKey::Character(text) if text == "\n" => Key::Enter,
         WinitKey::Character(text) => Key::Char(text.chars().next()?.to_ascii_lowercase()),
         _ => return None,
     };

@@ -688,6 +688,9 @@ dependencies = [
  "cpal",
  "dj-engine",
  "libc",
+ "objc2 0.6.5",
+ "objc2-avf-audio",
+ "objc2-foundation 0.3.2",
  "rtrb",
  "thiserror 2.0.21",
  "tracing",
@@ -726,6 +729,18 @@ dependencies = [
 [[package]]
 name = "dj-import"
 version = "0.1.0"
+
+[[package]]
+name = "dj-ios"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dj-app",
+ "dj-platform",
+ "dj-ui",
+ "tracing",
+ "tracing-subscriber",
+]
 
 [[package]]
 name = "dj-library"
@@ -792,6 +807,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "dj-analysis",
+ "dj-platform",
  "glyphon",
  "pollster",
  "tracing",

@@ -55,6 +55,20 @@ pub struct DeckView<'a> {
     pub stems_coming: Option<&'a StemData>,
 }
 
+impl DeckView<'_> {
+    pub fn bpm_text(&self) -> String {
+        match (
+            self.d.bpm(self.sample_rate),
+            self.analysis.and_then(TrackAnalysis::kick_bpm),
+        ) {
+            (Some(bpm), _) => format!("{bpm:.2}"),
+            // No trusted grid: a rough figure from the kicks.
+            (None, Some(bpm)) => format!("~{:.1}", bpm * self.d.tempo_rate as f64),
+            (None, None) => "—".to_string(),
+        }
+    }
+}
+
 /// Rows of deck controls narrower than this (logical pixels) are drawn compactly.
 const NARROW: f32 = 400.0;
 
@@ -270,21 +284,12 @@ impl Painter {
         }
 
         let (top, bottom) = bpm.split_top(bpm.height * 0.62, 0.0);
-        let bpm_text = match (
-            d.bpm(v.sample_rate),
-            v.analysis.and_then(TrackAnalysis::kick_bpm),
-        ) {
-            (Some(bpm), _) => format!("{bpm:.2}"),
-            // No trusted grid: a rough figure from the kicks.
-            (None, Some(bpm)) => format!("~{:.1}", bpm * d.tempo_rate as f64),
-            (None, None) => "—".to_string(),
-        };
         let bpm_color = match d.sync_master {
             true => color,
             false => th().text,
         };
         if d.track.is_some() {
-            self.bold(top, bpm_text, big, bpm_color, Align::Right);
+            self.bold(top, v.bpm_text(), big, bpm_color, Align::Right);
         }
         let range = match d.tempo_range {
             TempoRange::Percent8 => "8",
@@ -735,7 +740,7 @@ impl Painter {
     }
 
     /// Along the bottom of the overview, which parts of the track have stems so far.
-    fn stems_progress(&mut self, v: &DeckView<'_>, area: Area) {
+    pub(super) fn stems_progress(&mut self, v: &DeckView<'_>, area: Area) {
         let Some(stems) = v.stems_coming else {
             return;
         };
@@ -755,96 +760,100 @@ impl Painter {
     }
 
     fn pads(&mut self, v: &DeckView<'_>, area: Area) {
+        for (i, pad) in area.columns(8, self.px(5.0)).enumerate() {
+            self.pad(v, pad, i);
+        }
+    }
+
+    /// Pad `i`, whatever it does in the deck's mode.
+    pub(super) fn pad(&mut self, v: &DeckView<'_>, pad: Area, i: usize) {
         let d = v.d;
         let deck = v.deck;
-        for (i, pad) in area.columns(8, self.px(5.0)).enumerate() {
-            // Under the pad's button, for MIDI learn.
-            self.hit(pad, Control::Pad(deck, i));
-            match v.pads.mode {
-                PadMode::HotCue => {
-                    let cue = d.hot_cues[i];
-                    let label = match cue {
-                        HotCue::Empty | HotCue::Point(_) => format!("{}", i + 1),
-                        HotCue::Loop(_) => format!("{} LOOP", i + 1),
-                    };
-                    let color = self.cue_color(deck, i);
-                    let name = self.cue_labels[deck.index()][i].name.clone();
-                    let named = cue.is_set() && !name.is_empty();
-                    let number = match named {
-                        true => "",
-                        false => label.as_str(),
-                    };
-                    self.tinted_button(pad, number, cue.is_set(), color, UiAction::HotCue(deck, i));
-                    if named {
-                        // The number small at the top, the name under it.
-                        let inner = pad.inset(self.px(4.0));
-                        let (top, rest) = inner.split_top(inner.height * 0.4, 0.0);
-                        self.bold(top, &label, 9.0, ink_on(color), Align::Left);
-                        self.bold(rest, name, 9.5, ink_on(color), Align::Left);
-                    }
+        // Under the pad's button, for MIDI learn.
+        self.hit(pad, Control::Pad(deck, i));
+        match v.pads.mode {
+            PadMode::HotCue => {
+                let cue = d.hot_cues[i];
+                let label = match cue {
+                    HotCue::Empty | HotCue::Point(_) => format!("{}", i + 1),
+                    HotCue::Loop(_) => format!("{} LOOP", i + 1),
+                };
+                let color = self.cue_color(deck, i);
+                let name = self.cue_labels[deck.index()][i].name.clone();
+                let named = cue.is_set() && !name.is_empty();
+                let number = match named {
+                    true => "",
+                    false => label.as_str(),
+                };
+                self.tinted_button(pad, number, cue.is_set(), color, UiAction::HotCue(deck, i));
+                if named {
+                    // The number small at the top, the name under it.
+                    let inner = pad.inset(self.px(4.0));
+                    let (top, rest) = inner.split_top(inner.height * 0.4, 0.0);
+                    self.bold(top, &label, 9.0, ink_on(color), Align::Left);
+                    self.bold(rest, name, 9.5, ink_on(color), Align::Left);
                 }
-                PadMode::Roll => {
-                    let (label, beats) = ROLL_PADS[i];
-                    let on = d.rolling
-                        && d.loop_region.is_some_and(|r| {
-                            d.grid.is_some_and(|g| {
-                                ((r.len() / g.period) as f32 - beats).abs() < 0.001
-                            })
-                        });
-                    self.button(pad, label, on, th().loops, UiAction::Roll(deck, beats));
-                }
-                PadMode::Jump => {
-                    let (label, beats) = JUMP_PADS[i];
-                    self.button(
-                        pad,
-                        label,
-                        false,
-                        th().text,
-                        UiAction::Deck(deck, DeckAction::BeatJump { beats }),
+            }
+            PadMode::Roll => {
+                let (label, beats) = ROLL_PADS[i];
+                let on = d.rolling
+                    && d.loop_region.is_some_and(|r| {
+                        d.grid
+                            .is_some_and(|g| ((r.len() / g.period) as f32 - beats).abs() < 0.001)
+                    });
+                self.button(pad, label, on, th().loops, UiAction::Roll(deck, beats));
+            }
+            PadMode::Jump => {
+                let (label, beats) = JUMP_PADS[i];
+                self.button(
+                    pad,
+                    label,
+                    false,
+                    th().text,
+                    UiAction::Deck(deck, DeckAction::BeatJump { beats }),
+                );
+            }
+            PadMode::Grid => {
+                let (label, edit) = GRID_PADS[i];
+                let color = match edit {
+                    GridEdit::Reset => th().danger,
+                    _ => th().text,
+                };
+                self.tinted_button(pad, label, false, color, UiAction::Grid(deck, edit));
+            }
+            PadMode::Sampler => self.sampler_pad(v, pad, i),
+            PadMode::Stems => {
+                let stems = d.stems;
+                let stem = Stem::ALL[i % STEM_COUNT];
+                let color = th().stems[stem.index()];
+                let playing = !stems.muted[stem.index()];
+                let label = STEM_PAD_LABELS[stem.index()];
+                let solo = i >= STEM_COUNT;
+                let lit = match solo {
+                    false => playing,
+                    true => Stem::ALL
+                        .iter()
+                        .all(|&s| stems.muted[s.index()] == (s != stem)),
+                };
+                // Where there are no stems (yet) the pads stay live (mutes apply once
+                // they come) but greyed.
+                let color = match stems.ready {
+                    true => color,
+                    false => th().dim_text,
+                };
+                self.tinted_button(pad, label, lit && stems.ready, color, stem_pad(deck, i));
+                if solo {
+                    let caption = Area::new(
+                        pad.x,
+                        pad.bottom() - self.px(14.0),
+                        pad.width,
+                        self.px(12.0),
                     );
-                }
-                PadMode::Grid => {
-                    let (label, edit) = GRID_PADS[i];
-                    let color = match edit {
-                        GridEdit::Reset => th().danger,
-                        _ => th().text,
+                    let ink = match lit && stems.ready {
+                        true => ink_on(color),
+                        false => th().soft_text,
                     };
-                    self.tinted_button(pad, label, false, color, UiAction::Grid(deck, edit));
-                }
-                PadMode::Sampler => self.sampler_pad(v, pad, i),
-                PadMode::Stems => {
-                    let stems = d.stems;
-                    let stem = Stem::ALL[i % STEM_COUNT];
-                    let color = th().stems[stem.index()];
-                    let playing = !stems.muted[stem.index()];
-                    let label = STEM_PAD_LABELS[stem.index()];
-                    let solo = i >= STEM_COUNT;
-                    let lit = match solo {
-                        false => playing,
-                        true => Stem::ALL
-                            .iter()
-                            .all(|&s| stems.muted[s.index()] == (s != stem)),
-                    };
-                    // Where there are no stems (yet) the pads stay live (mutes apply once
-                    // they come) but greyed.
-                    let color = match stems.ready {
-                        true => color,
-                        false => th().dim_text,
-                    };
-                    self.tinted_button(pad, label, lit && stems.ready, color, stem_pad(deck, i));
-                    if solo {
-                        let caption = Area::new(
-                            pad.x,
-                            pad.bottom() - self.px(14.0),
-                            pad.width,
-                            self.px(12.0),
-                        );
-                        let ink = match lit && stems.ready {
-                            true => ink_on(color),
-                            false => th().soft_text,
-                        };
-                        self.label(caption, "SOLO", 7.5, ink, Align::Center);
-                    }
+                    self.label(caption, "SOLO", 7.5, ink, Align::Center);
                 }
             }
         }
@@ -852,14 +861,15 @@ impl Painter {
 
     /// The tempo range (click to cycle) over a vertical tempo fader: up is slower, as
     /// on a CDJ.
-    fn tempo_column(&mut self, v: &DeckView<'_>, area: Area) {
+    pub(super) fn tempo_column(&mut self, v: &DeckView<'_>, area: Area) {
         let deck = v.deck;
         let range = match v.d.tempo_range {
             TempoRange::Percent8 => "±8%",
             TempoRange::Percent16 => "±16%",
             TempoRange::Percent50 => "±50%",
         };
-        let (button, fader) = area.split_top(self.px(22.0), self.px(6.0));
+        let button_h = self.px(self.finger(22.0, 40.0));
+        let (button, fader) = area.split_top(button_h, self.px(6.0));
         self.button(
             button,
             range,

@@ -188,6 +188,11 @@ impl LibraryWorker {
         self.stems.set_playheads(playheads);
     }
 
+    /// Let go of what can be done without (the system is short of memory).
+    pub fn free_memory(&self) {
+        self.stems.free_memory();
+    }
+
     /// Download the stem model.
     pub fn download_stem_model(&self) {
         self.stems.download_model();
@@ -412,12 +417,14 @@ impl Worker {
     }
 
     fn scan_all(&mut self) {
-        let roots: Vec<PathBuf> = self.sources().into_iter().map(|s| s.path).collect();
-        for root in roots {
+        for Source {
+            name, path: root, ..
+        } in self.sources()
+        {
             if self.stopping() {
                 return;
             }
-            self.send(WorkerEvent::Status(format!("Scanning {}…", root.display())));
+            self.send(WorkerEvent::Status(format!("Scanning {name}…")));
             match self.scan(&root) {
                 Ok(()) => self.send(WorkerEvent::Changed),
                 Err(err) => tracing::warn!("scanning {}: {err}", root.display()),

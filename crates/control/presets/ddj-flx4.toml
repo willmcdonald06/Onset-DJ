@@ -142,11 +142,11 @@ action = "deck A loop double"
 
 [[bindings]]
 midi = "note 1 0x4D"
-action = "deck A reloop"
+action = "deck A loop"
 
 [[bindings]]
 midi = "note 1 0x50"
-action = "deck A loop"
+action = "deck A reloop"
 
 [[bindings]]
 midi = "note 1 0x51"
@@ -360,11 +360,11 @@ action = "deck B loop double"
 
 [[bindings]]
 midi = "note 2 0x4D"
-action = "deck B reloop"
+action = "deck B loop"
 
 [[bindings]]
 midi = "note 2 0x50"
-action = "deck B loop"
+action = "deck B reloop"
 
 [[bindings]]
 midi = "note 2 0x51"

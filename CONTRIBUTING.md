@@ -23,6 +23,13 @@ cargo run --release -- track.flac  # window, track on deck A (a second file goes
 cargo run --release -- --help
 ```
 
+### iPhone and iPad
+
+You need Xcode with an iOS platform, and `rustup target add aarch64-apple-ios
+aarch64-apple-ios-sim`. Open `packaging/ios/OnsetDJ.xcodeproj` and run it in a simulator;
+the Rust code is built along with it. For a device, copy `Signing.xcconfig.example` to
+`Signing.xcconfig` (which git ignores) and put your team in it.
+
 ## Crates
 
 | Crate | Purpose | RT-safe |
@@ -38,6 +45,7 @@ cargo run --release -- --help
 | `ui` | `winit` + `wgpu` renderer | no |
 | `app` | Wires it all together; a library, so each system can start it its own way | no |
 | `desktop` | The `dj` program: starts `app` on desktops | no |
+| `ios` | What the Xcode project in `packaging/ios` links: starts `app` on iPhone and iPad | no |
 
 ## Rules
 

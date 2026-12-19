@@ -97,6 +97,7 @@ pub enum SettingRow {
     LoopStartsPlay,
     Crossfader,
     Layout,
+    TouchView,
     KeyNotation,
     Waveform,
     Theme,
@@ -115,7 +116,7 @@ pub enum SettingRow {
 }
 
 impl SettingRow {
-    pub const ALL: [SettingRow; 24] = [
+    pub const ALL: [SettingRow; 25] = [
         SettingRow::Device,
         SettingRow::Buffer,
         SettingRow::Output,
@@ -125,6 +126,7 @@ impl SettingRow {
         SettingRow::LoopStartsPlay,
         SettingRow::Crossfader,
         SettingRow::Layout,
+        SettingRow::TouchView,
         SettingRow::Theme,
         SettingRow::Waveform,
         SettingRow::KeyNotation,
@@ -152,6 +154,7 @@ impl SettingRow {
             SettingRow::Quantize => "Quantize",
             SettingRow::LoopStartsPlay => "Loop starts playback",
             SettingRow::Layout => "Layout",
+            SettingRow::TouchView => "Touch layout's view",
             SettingRow::KeyNotation => "Key notation",
             SettingRow::Waveform => "Waveform colours",
             SettingRow::Theme => "Theme",
@@ -181,6 +184,7 @@ impl SettingRow {
             | SettingRow::LoopStartsPlay
             | SettingRow::Crossfader => SettingsTab::Decks,
             SettingRow::Layout
+            | SettingRow::TouchView
             | SettingRow::KeyNotation
             | SettingRow::Waveform
             | SettingRow::Theme => SettingsTab::Display,
@@ -267,6 +271,8 @@ pub struct SettingsView<'a> {
     pub path: &'a str,
 }
 
+const HINTS: &str = "↑↓ choose    ◂ ▸ change    Tab next page    Esc close";
+
 impl Painter {
     pub fn settings(&mut self, layout: &Layout, v: SettingsView<'_>) {
         self.popup(|p| {
@@ -278,7 +284,7 @@ impl Painter {
             );
 
             let tab = v.selected.tab();
-            let row_h = p.px(62.0);
+            let row_h = p.px(p.finger(62.0, 78.0));
             let most_rows = SettingsTab::ALL
                 .iter()
                 .map(|t| t.rows().count())
@@ -334,7 +340,7 @@ impl Painter {
                 Align::Left,
             );
             for (i, t) in SettingsTab::ALL.into_iter().enumerate() {
-                let (item, rest) = tabs.split_top(p.px(36.0), p.px(4.0));
+                let (item, rest) = tabs.split_top(p.px(p.finger(36.0, 44.0)), p.px(4.0));
                 tabs = rest;
                 p.settings_tab(item, t, i + 1, t == tab);
             }
@@ -346,7 +352,10 @@ impl Painter {
             );
             p.label(
                 saved,
-                "Changes save as you make them",
+                match p.touch {
+                    true => "",
+                    false => "Changes save as you make them",
+                },
                 9.5,
                 th().dim_text,
                 Align::Left,
@@ -363,12 +372,17 @@ impl Painter {
             let (head, rest) = page.split_top(p.px(46.0), p.px(10.0));
             let (heading, blurb) = head.split_top(p.px(24.0), 0.0);
             let (close, heading) = heading.split_right(p.px(64.0), p.px(12.0));
-            let close = Area::new(close.x, close.y, close.width, p.px(26.0));
+            let close_h = p.px(p.finger(26.0, 44.0));
+            let close = Area::new(close.x, close.y, close.width, close_h);
+            let close_label = match p.touch {
+                true => "DONE",
+                false => "ESC",
+            };
             p.bold(heading, tab.title(), 18.0, th().strong_text, Align::Left);
             p.label(blurb, tab.blurb(), 11.0, th().soft_text, Align::Left);
             p.button(
                 close,
-                "ESC",
+                close_label,
                 false,
                 th().text,
                 UiAction::Settings(SettingsAction::Close),
@@ -412,20 +426,16 @@ impl Painter {
 
             let (hints, saved) =
                 footer.split_right(p.px(260.0).min(footer.width / 2.0), p.px(16.0));
-            p.label(
-                hints,
-                "↑↓ choose    ◂ ▸ change    Tab next page    Esc close",
-                9.5,
-                th().dim_text,
-                Align::Right,
-            );
-            p.label(
-                saved,
-                format!("Saved to {}", v.path),
-                9.5,
-                th().dim_text,
-                Align::Left,
-            );
+            let keys = match p.touch {
+                true => "",
+                false => HINTS,
+            };
+            p.label(hints, keys, 9.5, th().dim_text, Align::Right);
+            let path = match p.touch {
+                true => String::new(),
+                false => format!("Saved to {}", v.path),
+            };
+            p.label(saved, path, 9.5, th().dim_text, Align::Left);
         });
     }
 
@@ -469,8 +479,9 @@ impl Painter {
             Control::Button(UiAction::Settings(SettingsAction::Select(id))),
         );
         let inner = card.inset_x(self.px(12.0));
-        let pad = self.px(9.0);
-        let top = Area::new(inner.x, card.y + pad, inner.width, self.px(26.0));
+        let pad = self.px(self.finger(9.0, 4.0));
+        let top_h = self.px(self.finger(26.0, 42.0));
+        let top = Area::new(inner.x, card.y + pad, inner.width, top_h);
         let detail = Area::new(
             inner.x,
             top.bottom() + self.px(2.0),
@@ -513,7 +524,7 @@ impl Painter {
             );
             self.button(learn, label, false, color, step(1));
         } else {
-            let arrow = self.px(28.0);
+            let arrow = self.px(self.finger(28.0, 48.0));
             let (prev, rest) = control.split_left(arrow, self.px(4.0));
             let (next, value) = rest.split_right(arrow, self.px(4.0));
             self.icon_button(prev, Icon::Left, false, th().text, step(-1));
@@ -621,7 +632,12 @@ impl Painter {
                 );
             }
             let h = p.px(56.0);
-            let bar = Area::new(0.0, layout.height - h, layout.width, h);
+            // The touch layout's transport and crossfader are at the bottom.
+            let y = match p.touch {
+                true => layout.top_bar.bottom(),
+                false => layout.height - h,
+            };
+            let bar = Area::new(0.0, y, layout.width, h);
             p.push(
                 Rect::new(bar.x, bar.y, bar.width, bar.height, th().learn_bar)
                     .gradient(th().learn_bar_bottom),

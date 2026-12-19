@@ -34,7 +34,11 @@ use crate::stem_model::{self, StemModel};
 /// How often the queue and the decks are looked at when there is nothing to do.
 const POLL: Duration = Duration::from_millis(250);
 /// Tracks worked on at once. Each is held decoded (about 85 MB for four minutes).
-const MAX_JOBS: usize = 5;
+const MAX_JOBS: usize = match cfg!(any(target_os = "ios", target_os = "android")) {
+    // These end apps that use a lot.
+    true => 2,
+    false => 5,
+};
 /// How long a track counts as on a deck after it was asked for, before the decks say so.
 const GRACE: Duration = Duration::from_secs(5);
 /// How long the model stays loaded with nothing to do. It takes a few hundred MB, and
@@ -86,6 +90,7 @@ struct Shared {
     /// A deck plays.
     paused: Arc<AtomicBool>,
     downloading: AtomicBool,
+    low_memory: AtomicBool,
     engine_rate: u32,
     /// Graphics cards may be used.
     gpu: AtomicBool,
@@ -135,6 +140,7 @@ impl StemsWorker {
             stop,
             paused,
             downloading: AtomicBool::new(false),
+            low_memory: AtomicBool::new(false),
             engine_rate,
             gpu: AtomicBool::new(gpu),
             quality: Mutex::new(quality),
@@ -180,6 +186,12 @@ impl StemsWorker {
             Ok(own) => **own = quality,
             Err(poisoned) => **poisoned.get_mut() = quality,
         }
+    }
+
+    /// Put off all but one track, and let go of the model if there's none.
+    pub fn free_memory(&self) {
+        self.shared.low_memory.store(true, Ordering::Relaxed);
+        self.shared.woken.notify_all();
     }
 
     /// Forget the tracks that wait for the decks to stop.
@@ -305,6 +317,14 @@ impl<'a> Worker<'a> {
 
     fn run(mut self) {
         while !self.shared.stopping() {
+            if self.shared.low_memory.swap(false, Ordering::Relaxed) {
+                while self.active.len() > 1 {
+                    self.put_one_off();
+                }
+                if self.active.is_empty() {
+                    self.separator = None;
+                }
+            }
             // Tracks wait for the model; the settings and the stem buttons say so.
             if stem_model::path().is_file() && self.work() {
                 self.idle_since = Instant::now();
@@ -330,6 +350,14 @@ impl<'a> Worker<'a> {
 
     /// Do one piece of work. Returns whether there was any.
     fn work(&mut self) -> bool {
+        // Kept until the piece is done. Not in the background, where it has to wait.
+        let gpu = match self.use_gpu() {
+            true => dj_platform::gpu_work(),
+            false => None,
+        };
+        if self.use_gpu() && gpu.is_none() {
+            return false;
+        }
         let asked = self.shared.queue().now.pop_front();
         if let Some(path) = asked {
             self.begin(path, true);
