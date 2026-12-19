@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use dj_analysis::Key as MusicalKey;
 use dj_analysis::KeyNotation;
-use dj_analysis::{Parts as AnalysisParts, TrackAnalysis, Transient};
+use dj_analysis::{Parts as AnalysisParts, Phrase, TrackAnalysis, Transient};
 use dj_audio_io::{AudioOutput, CallbackStats, Rescue};
 use dj_engine::{
     ChannelControl, Command, DECKS, DeckAction, DeckId, DeckSnapshot, EngineHandle, EngineSnapshot,
@@ -143,6 +143,9 @@ struct DeckInfo {
     analysis: Option<Arc<TrackAnalysis>>,
     /// Attacks found in the analysis's waveform, for the spike markers.
     transients: Vec<Transient>,
+    /// The track's phrases, and the grid they were found on (redone when it moves).
+    phrases: Vec<Phrase>,
+    phrase_grid: Option<BeatGrid>,
     /// The file, as the library knows it.
     path: Option<PathBuf>,
     /// The key from the library: a sidecar's (which beats the app's own), or the
@@ -3355,6 +3358,8 @@ impl Frontend {
                         track: Some(info),
                         analysis: None,
                         transients: Vec::new(),
+                        phrases: Vec::new(),
+                        phrase_grid: None,
                         path: Some(path),
                         stored_key: None,
                         saved_cues: cues,
@@ -3475,6 +3480,36 @@ impl Frontend {
     }
 
     /// The loader's info and analysis for what is on `deck` now, if they match it.
+    /// Find each deck's phrases again when its grid has changed (a new analysis, or
+    /// the grid moved by hand). They follow the grid the waveform's bar lines do.
+    fn refresh_phrases(&mut self, state: &EngineSnapshot) {
+        for deck in DeckId::ALL {
+            let d = state.deck(deck);
+            let info = &mut self.decks[deck.index()];
+            let analysis = match info.track.as_ref().filter(|t| Some(t.id) == d.track) {
+                Some(_) => info.analysis.as_deref(),
+                None => None,
+            };
+            let grid = analysis.and_then(|a| d.grid.or(a.grid.map(|g| g.grid)));
+            if grid == info.phrase_grid {
+                continue;
+            }
+            info.phrase_grid = grid;
+            info.phrases = match (analysis, grid) {
+                (Some(analysis), Some(grid)) => dj_analysis::phrase::phrases(analysis, &grid),
+                _ => Vec::new(),
+            };
+        }
+    }
+
+    /// A deck's phrases, while its analysis is shown.
+    fn phrases(&self, deck: DeckId, analysis: Option<&TrackAnalysis>) -> &[Phrase] {
+        match analysis {
+            Some(_) => &self.decks[deck.index()].phrases,
+            None => &[],
+        }
+    }
+
     fn info(
         &self,
         deck: DeckId,
@@ -3693,6 +3728,7 @@ impl Delegate for Frontend {
 
         // Shared scale for both scrolling waveforms: frames per physical pixel at 1:1.
         let base_fpp = self.zoom_seconds * state.sample_rate as f64 / layout.wave_length() as f64;
+        self.refresh_phrases(&state);
         let analyses = DeckId::ALL.map(|deck| self.info(deck, state.deck(deck)).1);
 
         let keys = self.sounding_keys(&state);
@@ -3744,6 +3780,7 @@ impl Delegate for Frontend {
         for &deck in shown {
             let d = state.deck(deck);
             let (area, analysis) = (layout.waveform(deck), analyses[deck.index()]);
+            let phrases = self.phrases(deck, analysis);
             // With four lanes and no transient strip, bar lines stay in their lane.
             let look = match layout.compact() {
                 true => waves::WaveLook {
@@ -3753,8 +3790,8 @@ impl Delegate for Frontend {
                 false => look,
             };
             match layout.vertical() {
-                true => painter.scrolling_vertical(deck, area, d, analysis, &look),
-                false => painter.scrolling(deck, area, d, analysis, &look),
+                true => painter.scrolling_vertical(deck, area, d, analysis, phrases, &look),
+                false => painter.scrolling(deck, area, d, analysis, phrases, &look),
             }
         }
         let transients = DeckId::PAIR.map(|deck| match analyses[deck.index()] {
@@ -3808,6 +3845,7 @@ impl Delegate for Frontend {
                 d,
                 info,
                 analysis,
+                phrases: self.phrases(deck, analysis),
                 selected: deck == self.selected,
                 sample_rate: state.sample_rate,
                 key,

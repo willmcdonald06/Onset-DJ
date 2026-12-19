@@ -13,9 +13,12 @@
 
 use std::cell::Cell;
 
-use dj_analysis::{Key, Mode};
+use dj_analysis::{Key, Mode, Section};
 use dj_engine::{HOT_CUES, STEM_COUNT};
 use dj_ui::Color;
+
+/// Phrase kinds, in [`Section::ALL`] order.
+const PHRASES: usize = Section::ALL.len();
 
 /// Declares the theme's single colours once: the struct fields, their names in theme
 /// files, and what each is for (written into theme files as comments).
@@ -31,6 +34,8 @@ macro_rules! theme_colors {
             pub hot_cues: [Color; HOT_CUES],
             /// Vocals, melody, bass, drums.
             pub stems: [Color; STEM_COUNT],
+            /// Phrases: intro, groove, buildup, drop, break, outro.
+            pub phrases: [Color; PHRASES],
         }
 
         impl Theme {
@@ -216,6 +221,7 @@ impl Theme {
             decks: [blue, orange, aqua, purple],
             hot_cues: [red, orange, yellow, green, aqua, blue, purple, pink],
             stems: [green, yellow, red, aqua],
+            phrases: [blue, aqua, yellow, pink, purple, mix(blue, purple, 0.35)],
         }
     }
 
@@ -288,6 +294,14 @@ impl Theme {
                 Color::rgb(0.95, 0.2, 0.2),
                 Color::rgb(0.15, 0.8, 0.85),
             ],
+            phrases: [
+                Color::rgb(0.22, 0.5, 0.95),
+                Color::rgb(0.12, 0.72, 0.6),
+                Color::rgb(0.95, 0.78, 0.2),
+                Color::rgb(0.93, 0.3, 0.6),
+                Color::rgb(0.6, 0.4, 0.95),
+                Color::rgb(0.38, 0.45, 0.88),
+            ],
         }
     }
 
@@ -358,6 +372,12 @@ impl Theme {
         }
     }
 
+    /// The colour of a kind of phrase.
+    pub fn phrase(&self, section: Section) -> Color {
+        let i = Section::ALL.iter().position(|&s| s == section).unwrap_or(0);
+        self.phrases[i]
+    }
+
     /// Text colour for a lit background: dark on light, light on dark.
     pub fn ink_on(&self, background: Color) -> Color {
         let luminance = 0.2126 * background.r + 0.7152 * background.g + 0.0722 * background.b;
@@ -418,6 +438,7 @@ impl Theme {
         list("decks", &mut theme.decks);
         list("hot_cues", &mut theme.hot_cues);
         list("stems", &mut theme.stems);
+        list("phrases", &mut theme.phrases);
         for key in colors.keys() {
             if !known.contains(&key.as_str()) {
                 problems.push(format!("{key} isn't a theme colour"));
@@ -456,6 +477,10 @@ impl Theme {
         out.push_str(&format!(
             "# Stems: vocals, melody, bass, drums\nstems = [{}]\n",
             list(&self.stems)
+        ));
+        out.push_str(&format!(
+            "# Phrases: intro, groove, buildup, drop, break, outro\nphrases = [{}]\n",
+            list(&self.phrases)
         ));
         out
     }

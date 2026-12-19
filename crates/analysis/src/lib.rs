@@ -11,6 +11,7 @@
 pub mod beatgrid;
 pub mod key;
 pub mod onsets;
+pub mod phrase;
 pub mod tempo;
 pub mod transients;
 pub mod waveform;
@@ -18,6 +19,7 @@ pub mod waveform;
 pub use beatgrid::GridEstimate;
 pub use key::{Key, KeyDetector, KeyEstimate, KeyNotation, Mode};
 pub use onsets::KickDetector;
+pub use phrase::{Phrase, Section};
 pub use transients::Transient;
 pub use waveform::{WaveformBuilder, WaveformSummary};
 

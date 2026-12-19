@@ -105,6 +105,19 @@ impl Area {
         (top, rest)
     }
 
+    /// The rest above a `gap`, and the bottom `height` of this area.
+    pub fn split_bottom(&self, height: f32, gap: f32) -> (Self, Self) {
+        let height = height.min(self.height);
+        let bottom = Self::new(self.x, self.bottom() - height, self.width, height);
+        let rest = Self::new(
+            self.x,
+            self.y,
+            self.width,
+            (self.height - height - gap).max(0.0),
+        );
+        (rest, bottom)
+    }
+
     /// The left `width` of this area, and the rest after a `gap`.
     pub fn split_left(&self, width: f32, gap: f32) -> (Self, Self) {
         let width = width.min(self.width);

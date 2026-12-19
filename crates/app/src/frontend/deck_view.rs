@@ -4,7 +4,7 @@
 //! A deck's panel under the waveforms: track header, overview, transport, loops, pads
 //! and the tempo fader.
 
-use dj_analysis::{Key as MusicalKey, KeyNotation, TrackAnalysis};
+use dj_analysis::{Key as MusicalKey, KeyNotation, Phrase, TrackAnalysis};
 use dj_engine::{
     DeckAction, DeckId, DeckSnapshot, HotCue, SAMPLER_SLOTS, STEM_COUNT, SampleMode,
     SamplerSnapshot, Stem, StemData, TempoRange, Transport,
@@ -39,6 +39,8 @@ pub struct DeckView<'a> {
     pub d: &'a DeckSnapshot,
     pub info: Option<&'a TrackInfo>,
     pub analysis: Option<&'a TrackAnalysis>,
+    /// The track's phrases (empty until it has a grid).
+    pub phrases: &'a [Phrase],
     pub selected: bool,
     pub sample_rate: u32,
     pub key: Option<KeyDisplay>,
@@ -65,7 +67,7 @@ impl Painter {
         let (header, rest) = inner.split_top(self.px(40.0), gap);
         self.deck_header(&v, header);
         let (overview, rest) = rest.split_top(self.px(34.0), gap);
-        self.overview(v.deck, overview, v.d, v.analysis, v.style);
+        self.overview(v.deck, overview, v.d, v.analysis, v.phrases, v.style);
         self.stems_progress(&v, overview);
 
         // Tempo fader on the outer edge: deck A's left, deck B's right.
@@ -95,7 +97,7 @@ impl Painter {
         self.deck_header(&v, header);
         if inner.height >= self.px(130.0) {
             let (overview, below) = rest.split_top(self.px(18.0), gap);
-            self.overview(v.deck, overview, v.d, v.analysis, v.style);
+            self.overview(v.deck, overview, v.d, v.analysis, v.phrases, v.style);
             self.stems_progress(&v, overview);
             rest = below;
         }
@@ -218,7 +220,7 @@ impl Painter {
         let inner = v.area.inset(self.px(8.0));
         let (header, rest) = inner.split_top(self.px(40.0), gap);
         self.deck_header(&v, header);
-        self.overview(v.deck, rest, v.d, v.analysis, v.style);
+        self.overview(v.deck, rest, v.d, v.analysis, v.phrases, v.style);
         self.stems_progress(&v, rest);
     }
 

@@ -2,6 +2,9 @@
 
 ## 0.2.0 (unreleased)
 
+- Phrase analysis: tracks are split into intro, groove, buildup, drop, break and outro
+  phrases, shown on the waveforms and overviews, with a bar counter and a countdown to
+  the next section.
 - Windows support.
 - The Python analyzer is gone: nothing needs Python any more. Sidecars (`.dj.json`) are
   still read.

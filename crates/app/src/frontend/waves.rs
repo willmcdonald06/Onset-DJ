@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use dj_analysis::TrackAnalysis;
+use dj_analysis::phrase::{self, Phrase};
 use dj_analysis::transients::{self, Transient};
 use dj_engine::{DeckId, DeckSnapshot};
 use dj_ui::{Align, Color, Rect, Shape, WaveformStyle, WaveformView};
@@ -41,6 +42,7 @@ impl Painter {
         area: Area,
         d: &DeckSnapshot,
         analysis: Option<&TrackAnalysis>,
+        phrases: &[Phrase],
         look: &WaveLook,
     ) {
         let WaveLook {
@@ -108,6 +110,17 @@ impl Painter {
             });
         }
         self.hit(area, Control::Waveform(deck, fpp));
+        self.phrase_marks(area, phrases, start, fpp, false);
+        self.phrase_counter(
+            Area::new(
+                chip.right() + self.px(6.0),
+                chip.y,
+                self.px(220.0),
+                chip.height,
+            ),
+            d,
+            phrases,
+        );
 
         let x_of = |frame: f64| area.x + ((frame - start) / fpp) as f32;
         // Beatgrid, Serato style: short grey ticks on every beat at the top and bottom
@@ -227,6 +240,193 @@ impl Painter {
         let cue = d.cue as f64;
         if (start..end).contains(&cue) {
             self.edge_markers(area, x_of(cue), self.px(10.0), th().cue);
+        }
+    }
+
+    /// Phrases on a scrolling waveform: a strip in each phrase's colour along the
+    /// bottom edge (the left edge when vertical), a line where each starts and a tag
+    /// with its name.
+    fn phrase_marks(
+        &mut self,
+        area: Area,
+        phrases: &[Phrase],
+        start: f64,
+        fpp: f64,
+        vertical: bool,
+    ) {
+        let length = match vertical {
+            true => area.height,
+            false => area.width,
+        };
+        let end = start + length as f64 * fpp;
+        let first = phrases.partition_point(|p| p.end <= start);
+        let strip = self.px(3.0);
+        let gap = self.px(1.0);
+        for p in phrases[first..].iter().take_while(|p| p.start < end) {
+            let color = th().phrase(p.section);
+            // Along the track, in pixels from the start of the view.
+            let (a, b) = (
+                (((p.start - start) / fpp) as f32).max(0.0),
+                (((p.end - start) / fpp) as f32).min(length),
+            );
+            let rect = match vertical {
+                true => Rect::new(
+                    area.x,
+                    area.bottom() - b,
+                    strip,
+                    (b - a - gap).max(0.0),
+                    color,
+                ),
+                false => Rect::new(
+                    area.x + a,
+                    area.bottom() - strip,
+                    (b - a - gap).max(0.0),
+                    strip,
+                    color,
+                ),
+            };
+            self.overlay(rect);
+            if p.start < start {
+                continue;
+            }
+            let at = ((p.start - start) / fpp) as f32;
+            let name = p.section.name();
+            let tag_w = self.px(5.4) * name.len() as f32 + self.px(8.0);
+            let tag_h = self.px(13.0);
+            let (line, tag) = match vertical {
+                true => {
+                    let y = area.bottom() - at;
+                    (
+                        Rect::new(
+                            area.x,
+                            y - self.px(1.0),
+                            area.width * 0.5,
+                            self.px(2.0),
+                            color,
+                        ),
+                        Area::new(
+                            area.x + strip + self.px(2.0),
+                            y - tag_h - self.px(1.0),
+                            tag_w,
+                            tag_h,
+                        ),
+                    )
+                }
+                false => {
+                    let x = area.x + at;
+                    (
+                        Rect::new(
+                            x - self.px(1.0),
+                            area.y + area.height * 0.5,
+                            self.px(2.0),
+                            area.height * 0.5,
+                            color,
+                        ),
+                        Area::new(
+                            x + self.px(1.0),
+                            area.bottom() - strip - tag_h - self.px(1.0),
+                            tag_w,
+                            tag_h,
+                        ),
+                    )
+                }
+            };
+            self.overlay(line);
+            self.overlay(
+                Rect::new(tag.x, tag.y, tag.width, tag.height, color.with_alpha(0.9))
+                    .rounded(self.px(2.0)),
+            );
+            self.bold(tag, name, 8.5, ink_on(color), Align::Center);
+        }
+    }
+
+    /// Where the deck is in its phrase: the phrase's name and bar ("Drop 5/16"), then
+    /// what comes next.
+    fn phrase_counter(&mut self, area: Area, d: &DeckSnapshot, phrases: &[Phrase]) {
+        let position = d.position as f64;
+        let Some((i, p)) = phrase::at(phrases, position) else {
+            return;
+        };
+        let current = p.bar_at(position);
+        let color = th().phrase(p.section);
+        let text = format!("{} {current}/{}", p.section.name(), p.bars);
+        let w = self.px(5.6) * text.len() as f32 + self.px(10.0);
+        let pill = Area::new(area.x, area.y, w.min(area.width), area.height);
+        self.overlay(
+            Rect::new(
+                pill.x,
+                pill.y,
+                pill.width,
+                pill.height,
+                color.with_alpha(0.9),
+            )
+            .rounded(self.px(3.0)),
+        );
+        self.bold(pill, text, 9.5, ink_on(color), Align::Center);
+        // What comes next (past more of the same), and in how many bars.
+        let mut bars_left = p.bars + 1 - current;
+        let next = phrases[i + 1..].iter().find(|n| {
+            let same = n.section == p.section;
+            if same {
+                bars_left += n.bars;
+            }
+            !same
+        });
+        if let Some(next) = next {
+            let rest = Area::new(
+                pill.right() + self.px(6.0),
+                area.y,
+                area.right() - pill.right() - self.px(6.0),
+                area.height,
+            );
+            if rest.width > self.px(30.0) {
+                self.bold(
+                    rest,
+                    format!("› {} in {bars_left}", next.section.name()),
+                    9.5,
+                    th().phrase(next.section),
+                    Align::Left,
+                );
+            }
+        }
+    }
+
+    /// The whole track's phrases in a row, `length` frames across: blocks in their
+    /// colours, named when `labels` and there is room, the one playing brighter.
+    fn phrase_row(
+        &mut self,
+        area: Area,
+        phrases: &[Phrase],
+        length: u64,
+        position: u64,
+        labels: bool,
+    ) {
+        let length = length.max(1) as f64;
+        let x_of = |frame: f64| area.x + area.width * (frame.clamp(0.0, length) / length) as f32;
+        let gap = self.px(1.0);
+        let playing = phrase::at(phrases, position as f64).map(|(i, _)| i);
+        for (i, p) in phrases.iter().enumerate() {
+            let (x0, x1) = (x_of(p.start), x_of(p.end));
+            let block = Area::new(x0, area.y, (x1 - x0 - gap).max(0.0), area.height);
+            let color = th().phrase(p.section);
+            let alpha = match Some(i) == playing {
+                true => 1.0,
+                false => 0.62,
+            };
+            self.overlay(
+                Rect::new(
+                    block.x,
+                    block.y,
+                    block.width,
+                    block.height,
+                    color.with_alpha(alpha),
+                )
+                .rounded(self.px(1.5)),
+            );
+            let name = p.section.name();
+            if labels && block.width >= self.px(4.8) * name.len() as f32 + self.px(4.0) {
+                self.bold(block, name, 7.5, ink_on(color), Align::Center);
+            }
         }
     }
 
@@ -360,12 +560,29 @@ impl Painter {
         area: Area,
         d: &DeckSnapshot,
         analysis: Option<&TrackAnalysis>,
+        phrases: &[Phrase],
         style: WaveformStyle,
     ) {
         self.well(area);
         if d.track.is_none() || d.length == 0 {
             return;
         }
+        let full = area;
+        // The phrases under the waveform: a labelled row when there is room, else a
+        // thin strip.
+        let area = match (phrases.is_empty(), area.height >= self.px(28.0)) {
+            (true, _) => area,
+            (false, true) => {
+                let (wave, row) = area.split_bottom(self.px(11.0), self.px(1.0));
+                self.phrase_row(row, phrases, d.length, d.position, true);
+                wave
+            }
+            (false, false) => {
+                let (wave, row) = area.split_bottom(self.px(3.0), 0.0);
+                self.phrase_row(row, phrases, d.length, d.position, false);
+                wave
+            }
+        };
         let at =
             |frames: u64| area.x + area.width * (frames.min(d.length) as f32 / d.length as f32);
         match analysis {
@@ -441,12 +658,12 @@ impl Painter {
         );
         self.overlay(Rect::new(
             at(d.position) - self.px(1.0),
-            area.y,
+            full.y,
             self.px(2.0),
-            area.height,
+            full.height,
             th().playhead,
         ));
-        self.hit(area, Control::Overview(deck, d.length));
+        self.hit(full, Control::Overview(deck, d.length));
     }
 }
 
@@ -459,6 +676,7 @@ impl Painter {
         area: Area,
         d: &DeckSnapshot,
         analysis: Option<&TrackAnalysis>,
+        phrases: &[Phrase],
         look: &WaveLook,
     ) {
         let WaveLook {
@@ -523,6 +741,17 @@ impl Painter {
             });
         }
         self.hit(area, Control::Waveform(deck, fpp));
+        self.phrase_marks(area, phrases, start, fpp, true);
+        self.phrase_counter(
+            Area::new(
+                chip.right() + self.px(6.0),
+                chip.y,
+                area.right() - chip.right() - self.px(8.0),
+                chip.height,
+            ),
+            d,
+            phrases,
+        );
 
         let y_of = |frame: f64| area.bottom() - ((frame - start) / fpp) as f32;
         let across = |_: &Painter, y: f32, h: f32, color: Color| {

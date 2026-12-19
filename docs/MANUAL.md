@@ -247,6 +247,25 @@ nearest the playhead the first of the bar, **BEAT ›** moves the bar start by a
 Each change applies at once and is saved in the library, where it beats re-analysis
 and sidecars.
 
+### Phrases
+
+Every track with a beatgrid is split into phrases of 8 or 16 bars, each named for the
+part of the song it is: **Intro**, **Groove**, **Buildup**, **Drop**, **Break** or
+**Outro** (`crates/analysis/src/phrase.rs`). The phrases start on the bar where the
+sound changes, and the names come from how loud each phrase is and whether its drums
+and bass are in, compared with the rest of the track. It is made for dance music;
+other music still gets phrases, but the names mean less.
+
+- The scrolling waveform has a coloured strip along its bottom edge, with a tag where
+  each phrase starts.
+- Beside the deck letter, the phrase playing and its bar (**Drop 5/16**), and the next
+  different one with how many bars until it starts (**› Break in 12**).
+- Under each deck's overview, the whole track's phrases in a row, the one playing
+  brighter.
+
+Phrases follow the grid: fixing the grid (GRID pads) moves them too. Their colours are
+in themes (`phrases`).
+
 ## Hot cues, loops and pads
 
 Each deck has eight pads, with these modes:
