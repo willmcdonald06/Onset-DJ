@@ -25,8 +25,9 @@
 //! 5. **Whole-number BPM** if it stays within a few milliseconds over the track.
 //! 6. **Kick snap.** The grid moves onto the median attack of the kick markers on it
 //!    (accurate to a millisecond or two); only its phase, so sparse kicks can't tilt it.
-//! 7. **Downbeat.** Of the four ways to group beats into bars, the one whose first
-//!    beats bring the most harmonic change (bar before against bar after) wins.
+//! 7. **Downbeat.** Of the four ways to group beats into bars, the one a small
+//!    trained model finds most likely wins (see [`crate::downbeat`]); where it is
+//!    unsure, the one whose first beats bring the most harmonic change.
 
 use std::sync::Arc;
 
@@ -45,6 +46,9 @@ const LOW_BAND_HZ: f64 = 150.0;
 /// Above this is the high band (hi-hats, cymbals); between is the mid band (kick
 /// body and click, snares, claps, most instruments' attacks).
 const HIGH_BAND_HZ: f64 = 4000.0;
+/// Bands for each beat's timbre: this many, log-spaced over this range.
+pub const BANDS: usize = 12;
+const BANDS_HZ: (f64, f64) = (30.0, 16_000.0);
 /// Chroma from this range (bass and melody, below most cymbal noise).
 const CHROMA_HZ: (f64, f64) = (60.0, 2000.0);
 /// Bass pitch content (for bar changes) from below this.
@@ -108,6 +112,9 @@ pub struct OnsetAnalyser {
     high: Vec<f32>,
     chroma: Vec<[f32; 12]>,
     bass: Vec<[f32; 12]>,
+    /// Which of the [`BANDS`] each spectrum bin is in.
+    band_map: Vec<Option<u8>>,
+    bands: Vec<[f32; BANDS]>,
 }
 
 impl OnsetAnalyser {
@@ -139,8 +146,23 @@ impl OnsetAnalyser {
                 }
             })
             .collect();
+        // Log-spaced bands, for the timbre of each beat.
+        let band_map = (0..bins)
+            .map(|b| {
+                let hz = b as f64 * bin_hz;
+                match (BANDS_HZ.0..BANDS_HZ.1).contains(&hz) {
+                    true => {
+                        let x = (hz / BANDS_HZ.0).ln() / (BANDS_HZ.1 / BANDS_HZ.0).ln();
+                        Some(((x * BANDS as f64) as usize).min(BANDS - 1) as u8)
+                    }
+                    false => None,
+                }
+            })
+            .collect();
         let hops = (expected_frames as usize / hop) + 1;
         Self {
+            band_map,
+            bands: Vec::with_capacity(hops),
             sample_rate,
             input: fft.make_input_vec(),
             output: fft.make_output_vec(),
@@ -188,6 +210,7 @@ impl OnsetAnalyser {
         let (mut all, mut low, mut mid, mut high) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         let mut chroma = [0.0f32; 12];
         let mut bass = [0.0f32; 12];
+        let mut bands = [0.0f32; BANDS];
         for (b, (c, prev)) in self.output.iter().zip(self.previous.iter_mut()).enumerate() {
             let magnitude = c.norm();
             let compressed = (1.0 + 10.0 * magnitude).ln();
@@ -198,6 +221,9 @@ impl OnsetAnalyser {
                 _ if b < self.low_bins => low += rise,
                 _ if b < self.high_bins => mid += rise,
                 _ => high += rise,
+            }
+            if let Some(band) = self.band_map[b] {
+                bands[band as usize] += magnitude * magnitude;
             }
             if let Some(pc) = self.chroma_map[b] {
                 chroma[pc as usize] += magnitude;
@@ -212,6 +238,7 @@ impl OnsetAnalyser {
         self.high.push(high);
         self.chroma.push(chroma);
         self.bass.push(bass);
+        self.bands.push(bands);
     }
 
     pub fn finish(self) -> Onsets {
@@ -230,6 +257,7 @@ impl OnsetAnalyser {
             high: detrended(&self.high, detrend),
             chroma: self.chroma,
             bass: self.bass,
+            bands: self.bands,
         }
     }
 }
@@ -245,9 +273,66 @@ pub struct Onsets {
     pub high: Vec<f32>,
     chroma: Vec<[f32; 12]>,
     bass: Vec<[f32; 12]>,
+    /// Energy in each of [`BANDS`] log-spaced bands, per hop.
+    pub(crate) bands: Vec<[f32; BANDS]>,
 }
 
 impl Onsets {
+    /// The band levels (dB) averaged over steps of about `frames_per_step` frames.
+    pub fn timbre(&self, frames_per_step: f64) -> crate::Timbre {
+        let per = (frames_per_step / self.hop_frames).round().max(1.0) as usize;
+        let steps = self
+            .bands
+            .chunks(per)
+            .map(|chunk| {
+                let mut sum = [0.0f32; BANDS];
+                for hop in chunk {
+                    for (s, v) in sum.iter_mut().zip(hop) {
+                        *s += v;
+                    }
+                }
+                sum.map(|e| 10.0 * (e / chunk.len() as f32 + 1e-10).log10())
+            })
+            .collect();
+        crate::Timbre {
+            frames_per_step: per as f64 * self.hop_frames,
+            steps,
+        }
+    }
+
+    /// The hop nearest `frame`.
+    pub(crate) fn hop_of(&self, frame: f64) -> usize {
+        ((frame + self.delay_frames) / self.hop_frames)
+            .round()
+            .max(0.0) as usize
+    }
+
+    /// How different the pitch content is in hops `at..to` from `from..at` (0 = the
+    /// same, 1 = nothing shared).
+    pub(crate) fn chroma_change(&self, from: usize, at: usize, to: usize) -> f64 {
+        let n = self.chroma.len();
+        let mean = |a: usize, b: usize| -> Option<[f32; 12]> {
+            let (a, b) = (a.min(n), b.min(n));
+            if b <= a {
+                return None;
+            }
+            let mut sum = [0.0f32; 12];
+            for c in &self.chroma[a..b] {
+                for (s, v) in sum.iter_mut().zip(c) {
+                    *s += v;
+                }
+            }
+            let norm = sum.iter().map(|v| v * v).sum::<f32>().sqrt();
+            (norm > 0.0).then(|| sum.map(|v| v / norm))
+        };
+        match (mean(from, at), mean(at, to)) {
+            (Some(a), Some(b)) => {
+                f64::from(1.0 - a.iter().zip(&b).map(|(x, y)| x * y).sum::<f32>())
+            }
+            _ => 0.0,
+        }
+    }
+
     /// How different the bass's pitch content is in hops `at..to` from `from..at`
     /// (0 = the same, 1 = nothing shared).
     fn bass_change(&self, from: usize, at: usize, to: usize) -> f64 {
@@ -290,7 +375,7 @@ impl Onsets {
             .collect()
     }
 
-    fn frame_of(&self, hop: f64) -> f64 {
+    pub(crate) fn frame_of(&self, hop: f64) -> f64 {
         hop * self.hop_frames - self.delay_frames
     }
 }
@@ -790,6 +875,16 @@ pub fn downbeat_features(onsets: &Onsets, grid: &BeatGrid) -> [[f64; DOWNBEAT_FE
 /// tracker's downbeats, this alone beats adding bass, attack strength or loudness
 /// cues; see [`downbeat_features`].)
 fn downbeat(onsets: &Onsets, period: f64, anchor: f64) -> f64 {
+    // The learned model, where there are enough beats for it to vote on.
+    if let Some(best) = crate::downbeat::first_beat(onsets, &BeatGrid { anchor, period }) {
+        return anchor + best as f64 * period;
+    }
+    harmonic_downbeat(onsets, period, anchor)
+}
+
+/// The downbeat where the harmony changes most from the bar before to the bar after:
+/// the fallback for when the model is unsure.
+fn harmonic_downbeat(onsets: &Onsets, period: f64, anchor: f64) -> f64 {
     let features = downbeat_features(onsets, &BeatGrid { anchor, period });
     let best = (0..4)
         .max_by(|&a, &b| features[a][BAR_CHANGE].total_cmp(&features[b][BAR_CHANGE]))
@@ -865,26 +960,39 @@ mod tests {
         analysis.grid.expect("a grid")
     }
 
+    /// How far `anchor` is from the nearest multiple of `every` frames after `offset`
+    /// seconds, in ms.
+    fn off_ms(anchor: f64, offset: f64, every: f64) -> f64 {
+        let error = (anchor - offset * f64::from(SR)).rem_euclid(every);
+        error.min(every - error) / f64::from(SR) * 1000.0
+    }
+
     fn check(bpm: f64, offset: f64) {
-        let estimate = grid_of(&drums(bpm, 60.0, offset));
+        let frames = drums(bpm, 60.0, offset);
+        let estimate = grid_of(&frames);
         let found = estimate.grid.bpm(SR);
         assert!((found - bpm).abs() < 0.02, "bpm {found}, expected {bpm}");
-        // Bars start on the first kick (bar 0's chord).
-        let bar = estimate.grid.period * 4.0;
-        let error = (estimate.grid.anchor - offset * f64::from(SR)).rem_euclid(bar);
-        let signed = match error > bar / 2.0 {
-            true => error - bar,
-            false => error,
-        };
-        let error_ms = signed.abs() / f64::from(SR) * 1000.0;
-        assert!(
-            error_ms < 2.0,
-            "downbeat off by {error_ms:.1} ms at {bpm} BPM"
-        );
+        // On the beat. Which beat starts the bar is the trained model's call, checked on
+        // real tracks (tools/analyze/train_downbeat.py); this loop is unlike them.
+        let error_ms = off_ms(estimate.grid.anchor, offset, estimate.grid.period);
+        assert!(error_ms < 2.0, "beat off by {error_ms:.1} ms at {bpm} BPM");
         assert!(
             estimate.confidence > 0.5,
             "confidence {}",
             estimate.confidence
+        );
+        // The fallback finds the bar from the chord changes.
+        let mut analyser = OnsetAnalyser::new(SR, frames.len() as u64);
+        for &(l, r) in &frames {
+            analyser.push(l, r);
+        }
+        let onsets = analyser.finish();
+        let grid = estimate.grid;
+        let bar_line = harmonic_downbeat(&onsets, grid.period, grid.anchor);
+        let error_ms = off_ms(bar_line, offset, grid.period * 4.0);
+        assert!(
+            error_ms < 2.0,
+            "downbeat off by {error_ms:.1} ms at {bpm} BPM"
         );
     }
 

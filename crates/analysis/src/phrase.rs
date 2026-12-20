@@ -19,7 +19,8 @@
 //!    is the intro and after the last the outro; sparse blocks between are breaks; a
 //!    high block after a break is a drop, otherwise a groove; the block leading into
 //!    a drop is a buildup when it rises (or has drums back).
-//! 5. Neighbouring blocks with the same name join, up to [`MAX_PHRASE_BARS`].
+//! 5. Neighbouring blocks with the same name join: a 32-bar intro is one phrase.
+//!    Silence before the music is left out: the intro starts with the sound.
 //!
 //! Made for music with steady bars (most dance music); anything else still gets a
 //! split, just less meaningful names.
@@ -33,10 +34,10 @@ use crate::waveform::{HIGH, LOW, MID, PEAK};
 
 /// Bars in a block: the unit phrases are made of.
 pub const BLOCK_BARS: usize = 8;
-/// Phrases with the same name longer than this are split.
-pub const MAX_PHRASE_BARS: usize = 16;
 /// Beats in a bar (the grid's bar lines are every fourth beat).
 const BEATS_PER_BAR: f64 = 4.0;
+/// Bars quieter than this (mean band level, 0..1) before the music are silence.
+const SILENT: f32 = 0.02;
 /// Fewer bars than this get no phrases (a sample or a loop, not a song).
 const MIN_BARS: usize = 16;
 /// Blocks needing kicks on at least this share of beats to count as drums.
@@ -211,13 +212,18 @@ pub fn bars(analysis: &TrackAnalysis, grid: &BeatGrid) -> (f64, Vec<BarFeatures>
 /// Empty for very short tracks.
 pub fn phrases(analysis: &TrackAnalysis, grid: &BeatGrid) -> Vec<Phrase> {
     let (first, bars) = bars(analysis, grid);
+    // Silence before the music is no part of it: the intro starts on the bar the
+    // sound does.
+    let lead = bars.iter().position(|b| b.loudness >= SILENT).unwrap_or(0);
+    let first = first + lead as f64 * grid.period * BEATS_PER_BAR;
+    let bars = &bars[lead..];
     if bars.len() < MIN_BARS {
         return Vec::new();
     }
     // The bar index (from `first`) that is bar 1 of the grid's numbering.
     let bar_one = (-(grid.beat_at(first) / BEATS_PER_BAR).round() as i64)
         .rem_euclid(BLOCK_BARS as i64) as usize;
-    let offset = phrase_offset(&bars, bar_one);
+    let offset = phrase_offset(bars, bar_one);
     // Blocks: a short one first if the phrases don't start at bar 0.
     let mut blocks: Vec<(usize, usize)> = Vec::new();
     let mut start = 0;
@@ -250,13 +256,11 @@ pub fn phrases(analysis: &TrackAnalysis, grid: &BeatGrid) -> Vec<Phrase> {
     let bar = grid.period * BEATS_PER_BAR;
     let frame = |bar_index: usize| first + bar_index as f64 * bar;
 
-    // Join neighbours with the same name, up to the longest phrase.
+    // Join neighbours with the same name: a 32-bar intro is one phrase.
     let mut phrases: Vec<Phrase> = Vec::new();
     for (&(s, e), section) in blocks.iter().zip(sections) {
         match phrases.last_mut() {
-            Some(last)
-                if last.section == section && last.bars as usize + (e - s) <= MAX_PHRASE_BARS =>
-            {
+            Some(last) if last.section == section => {
                 last.end = frame(e);
                 last.bars += (e - s) as u32;
             }
@@ -269,7 +273,7 @@ pub fn phrases(analysis: &TrackAnalysis, grid: &BeatGrid) -> Vec<Phrase> {
             }),
         }
     }
-    if let Some(first) = phrases.first_mut() {
+    if let Some(first) = phrases.first_mut().filter(|_| lead == 0) {
         first.start = first.start.min(0.0);
     }
     phrases

@@ -761,6 +761,7 @@ dependencies = [
  "anyhow",
  "dj-analysis",
  "dj-engine",
+ "dj-library",
  "dj-platform",
  "dj-separate",
  "realfft",

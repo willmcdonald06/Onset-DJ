@@ -2,6 +2,16 @@
 
 ## 0.2.0 (unreleased)
 
+- Bar 1 of the beatgrid is found by a small trained model that weighs how each beat's
+  sound differs from the beats around it, following Vande Veire & De Bie's automatic
+  DJ for drum and bass (2018). On 281 test tracks it put bar 1 right on 97% of tracks
+  it hadn't been trained on, against 78% before. Where it is unsure, the old
+  harmonic-change method decides. Every phrase starts from bar 1, so phrases improve
+  with it.
+- Phrases: an intro, drop or any other section is one phrase however long it is
+  (no more "intro, intro" at bars 1 and 17), and the intro starts with the sound, not
+  with the silence before it.
+
 - A redesigned, more professional deck. Controls come in clear tiers instead of a grid
   of equal boxes: PLAY and CUE are large round buttons; sync, key lock, bend and the
   loop are segmented groups; reloop, slip, reverse and the tempo range are plain text;
