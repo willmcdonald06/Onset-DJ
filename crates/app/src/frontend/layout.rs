@@ -10,12 +10,16 @@
 //! │ deck A waveform (full width)                            │
 //! │ transients: deck A spikes down, deck B spikes up         │
 //! │ deck B waveform (full width)                            │
+//! │ effects strip (when shown)                              │
 //! ├───────────────┬─────────────────┬───────────────────────┤
 //! │ deck A panel  │      mixer      │ deck B panel          │
 //! ├───────────────┴─────────────────┴───────────────────────┤
 //! │ browser                                                 │
 //! └─────────────────────────────────────────────────────────┘
 //! ```
+//!
+//! The effects strip can be hidden (the FX button in the top bar). Shown, it sits
+//! under the waveforms in every layout but vertical, where it runs under the top bar.
 //!
 //! Vertical: deck A panel, then the two waveforms running top to bottom with the
 //! transients between them, then deck B; the mixer sits beside the browser.
@@ -165,12 +169,17 @@ pub struct Layout {
     /// Zero-sized in browse mode.
     pub mixer: Area,
     pub browser: Area,
+    /// The effects strip; zero-sized when hidden, and with the touch layout, which has
+    /// its own FX panel.
+    pub fx: Area,
     /// The touch layout's own.
     pub touch: Option<TouchAreas>,
 }
 
 /// Logical heights.
 const TOP_BAR: f32 = 34.0;
+/// The effects strip.
+pub const FX_STRIP: f32 = 44.0;
 const TRANSIENTS: f32 = 40.0;
 const DECK_PANEL: f32 = 262.0;
 const MIXER_WIDTH: f32 = 292.0;
@@ -194,13 +203,27 @@ const FOUR_MIXER_WIDTH: f32 = 372.0;
 pub const NONE: Area = Area::new(0.0, 0.0, 0.0, 0.0);
 
 impl Layout {
-    pub fn new(size: FrameSize, mode: DisplayMode) -> Self {
+    /// `fx_strip`: whether the effects strip is shown.
+    pub fn new(size: FrameSize, mode: DisplayMode, fx_strip: bool) -> Self {
         let s = size.scale;
         let width = size.width as f32;
         let height = size.height as f32;
         let gap = GAP * s;
         let window = Area::new(0.0, 0.0, width, height);
         let (top_bar, rest) = window.split_top(TOP_BAR * s, 0.0);
+        // Takes the strip off the top of `rest`, inset like the panels, when it's shown.
+        // The strip's height, with its gap.
+        let fx_h = match fx_strip {
+            true => FX_STRIP * s + gap,
+            false => 0.0,
+        };
+        let take_fx = |rest: Area| match fx_strip {
+            true => {
+                let (strip, rest) = rest.split_top(FX_STRIP * s, gap);
+                (strip.inset_x(gap), rest)
+            }
+            false => (NONE, rest),
+        };
         let mut layout = Self {
             mode,
             width,
@@ -211,6 +234,7 @@ impl Layout {
             decks: [NONE; DECKS],
             mixer: Area::new(0.0, 0.0, 0.0, 0.0),
             browser: Area::new(0.0, 0.0, 0.0, 0.0),
+            fx: NONE,
             touch: None,
         };
         match mode {
@@ -222,15 +246,23 @@ impl Layout {
                     true => BROWSE_TRANSIENTS * s,
                     false => TRANSIENTS * s,
                 };
-                let spare =
-                    rest.height - transients_h - DECK_PANEL * s - 3.0 * gap - SHORT_BROWSER * s;
-                let wave_h = (height * 0.125)
+                let spare = rest.height
+                    - transients_h
+                    - DECK_PANEL * s
+                    - 3.0 * gap
+                    - SHORT_BROWSER * s
+                    - fx_h;
+                // The strip's height comes half from the waveforms, half from the
+                // browser.
+                let wave_h = (height * 0.125 - fx_h / 4.0)
                     .clamp(72.0 * s, 190.0 * s)
                     .min(spare / 2.0)
                     .max(SHORT_WAVE * s);
                 let (wave_a, rest) = rest.split_top(wave_h, 0.0);
                 let (transients, rest) = rest.split_top(transients_h, 0.0);
                 let (wave_b, rest) = rest.split_top(wave_h, gap);
+                let (fx, rest) = take_fx(rest);
+                layout.fx = fx;
                 let (decks_row, rest) = rest.inset_x(gap).split_top(DECK_PANEL * s, gap);
                 layout.browser =
                     Area::new(rest.x, rest.y, rest.width, (rest.height - gap).max(0.0));
@@ -245,6 +277,8 @@ impl Layout {
             }
             DisplayMode::Vertical => {
                 let rest = Area::new(rest.x, rest.y + gap, rest.width, rest.height - gap);
+                let (fx, rest) = take_fx(rest);
+                layout.fx = fx;
                 let main_h = (rest.height * 0.56).max(DECK_PANEL * s);
                 let (main, rest) = rest.inset_x(gap).split_top(main_h, gap);
                 // The deck panels keep the width their controls need (as in the
@@ -270,6 +304,8 @@ impl Layout {
                 let (wave_a, rest) = rest.split_top(BROWSE_WAVE * s, 0.0);
                 let (transients, rest) = rest.split_top(BROWSE_TRANSIENTS * s, 0.0);
                 let (wave_b, rest) = rest.split_top(BROWSE_WAVE * s, gap);
+                let (fx, rest) = take_fx(rest);
+                layout.fx = fx;
                 let (strips, rest) = rest.inset_x(gap).split_top(DECK_STRIP * s, gap);
                 let mut columns = strips.columns(2, gap);
                 let deck_a = columns.next().unwrap_or(strips);
@@ -293,9 +329,13 @@ impl Layout {
                     };
                     (*wave, rest) = rest.split_top(wave_h, gap);
                 }
+                let (fx, after) = take_fx(rest);
+                layout.fx = fx;
+                let rest = after;
                 // The deck panels get what the browser (a quarter of the window) can
                 // spare, within limits.
-                let browser_h = (height * 0.25).max(160.0 * s);
+                // The effects strip comes out of the browser's share.
+                let browser_h = (height * 0.25 - fx_h).max(160.0 * s);
                 let rows_h = (rest.height - browser_h - 2.0 * gap).clamp(
                     2.0 * COMPACT_DECK.0 * s + gap,
                     2.0 * COMPACT_DECK.1 * s + gap,
@@ -394,6 +434,7 @@ mod tests {
                 scale: 1.0,
             },
             DisplayMode::Classic,
+            true,
         );
         let order = [
             layout.top_bar,
@@ -419,7 +460,10 @@ mod tests {
     fn every_mode_fits_without_overlaps() {
         for size in [(1280, 800), (1920, 1080), (1024, 600)] {
             // The touch layout is tested on its own.
-            for mode in DisplayMode::ALL {
+            for (mode, fx_strip) in DisplayMode::ALL
+                .into_iter()
+                .flat_map(|mode| [(mode, true), (mode, false)])
+            {
                 if mode == DisplayMode::Touch {
                     continue;
                 }
@@ -430,6 +474,7 @@ mod tests {
                         scale: 1.0,
                     },
                     mode,
+                    fx_strip,
                 );
                 let (w, h) = (size.0 as f32, size.1 as f32);
                 let mut areas: Vec<Area> = layout
@@ -443,6 +488,10 @@ mod tests {
                 }
                 if layout.full_decks() {
                     areas.push(layout.mixer);
+                }
+                assert_eq!(layout.fx.height > 0.0, fx_strip, "{mode:?}");
+                if fx_strip {
+                    areas.push(layout.fx);
                 }
                 for (i, a) in areas.iter().enumerate() {
                     assert!(
@@ -462,7 +511,17 @@ mod tests {
                         assert!(apart, "{mode:?} {size:?}: {a:?} overlaps {b:?}");
                     }
                 }
-                assert!(layout.browser.height > 150.0, "{mode:?} {size:?}");
+                // On a short screen the effects strip, when shown, costs the browser
+                // a few rows; hiding it gives them back.
+                let least = match fx_strip && size.1 < 700 {
+                    true => 95.0,
+                    false => 150.0,
+                };
+                assert!(
+                    layout.browser.height > least,
+                    "{mode:?} {size:?} {}",
+                    layout.browser.height
+                );
             }
         }
     }
@@ -476,6 +535,7 @@ mod tests {
                 scale: 1.0,
             },
             DisplayMode::FourDeck,
+            true,
         );
         for pair in layout.waveforms.windows(2) {
             assert!(pair[0].bottom() <= pair[1].y + 0.01, "{pair:?}");
@@ -485,7 +545,19 @@ mod tests {
         assert!(a.bottom() <= c.y && b.bottom() <= d.y);
         assert!(a.right() < layout.mixer.x && layout.mixer.right() < b.x);
         assert!(a.height >= 150.0, "{a:?}");
-        assert!(layout.browser.height >= 200.0, "{:?}", layout.browser);
+        // The effects strip comes out of the browser, down to its least.
+        assert!(layout.browser.height >= 160.0, "{:?}", layout.browser);
+        let hidden = Layout::new(
+            FrameSize {
+                width: 1280,
+                height: 800,
+                scale: 1.0,
+            },
+            DisplayMode::FourDeck,
+            false,
+        );
+        assert!(hidden.browser.height >= 200.0, "{:?}", hidden.browser);
+        assert_eq!(hidden.fx, NONE);
 
         // The two-deck layouts hide C and D.
         let classic = Layout::new(
@@ -495,6 +567,7 @@ mod tests {
                 scale: 1.0,
             },
             DisplayMode::Classic,
+            true,
         );
         assert_eq!(classic.shown(), &DeckId::PAIR);
         assert!(!classic.deck(DeckId::C).contains(0.0, 0.0));

@@ -217,7 +217,7 @@ impl Painter {
                 );
                 let tier = match self.touch {
                     true => Tier::Plain,
-                    false => Tier::Text,
+                    false => Tier::Quiet,
                 };
                 self.tiered(tier, |p| {
                     p.button(plus, "+", false, th().text, UiAction::NewCollection(kind));
@@ -449,7 +449,7 @@ impl Painter {
         // "Sure?" in the danger colour until pressed again.
         let quiet = match self.touch {
             true => Tier::Plain,
-            false => Tier::Text,
+            false => Tier::Quiet,
         };
         let action_w = |p: &Painter, label: &str| match p.touch {
             true => p.px(62.0).max(p.px(9.0 + 7.0 * label.len() as f32)),

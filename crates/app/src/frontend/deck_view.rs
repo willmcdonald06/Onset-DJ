@@ -228,7 +228,7 @@ impl Painter {
         if rest.width >= self.px(80.0) {
             let (slip, reverse) = rest.split_left(self.px(40.0), 0.0);
             let (reverse, _) = reverse.split_left(self.px(40.0), 0.0);
-            self.tiered(Tier::Text, |p| {
+            self.tiered(Tier::Quiet, |p| {
                 p.button(
                     slip,
                     "Slip",
@@ -565,7 +565,7 @@ impl Painter {
         }
         let total = (text_w * n as f32).min(rest.width);
         let (row, _) = rest.split_right(total, 0.0);
-        self.tiered(Tier::Text, |p| {
+        self.tiered(Tier::Quiet, |p| {
             for (cell, (label, on, c, action)) in row.columns(n, 0.0).zip(texts) {
                 p.button(cell, label, on, c, action);
             }
@@ -618,7 +618,7 @@ impl Painter {
                 true => "Tap a cue",
                 false => "Delete",
             };
-            self.tiered(Tier::Text, |p| {
+            self.tiered(Tier::Quiet, |p| {
                 p.button(
                     delete,
                     label,
@@ -705,7 +705,7 @@ impl Painter {
     fn sampler_controls(&mut self, v: &DeckView<'_>, area: Area, min_x: f32) {
         let tier = match self.touch {
             true => Tier::Plain,
-            false => Tier::Text,
+            false => Tier::Quiet,
         };
         self.tiered(tier, |p| p.sampler_controls_in(v, area, min_x));
     }
@@ -772,7 +772,7 @@ impl Painter {
             return;
         }
         let mut x = area.right() - width;
-        self.tiered(Tier::Text, |p| {
+        self.tiered(Tier::Quiet, |p| {
             for (stem, name) in Stem::ALL.into_iter().zip(STEM_PAD_LABELS) {
                 let cell = Area::new(x, area.y, cell_w, area.height);
                 let playing = !stems.muted[stem.index()];
@@ -929,7 +929,7 @@ impl Painter {
         let (button, fader) = area.split_top(button_h, self.px(4.0));
         let tier = match self.touch {
             true => Tier::Plain,
-            false => Tier::Text,
+            false => Tier::Quiet,
         };
         self.tiered(tier, |p| {
             p.button(
@@ -969,6 +969,9 @@ pub(super) const GRID_PADS: [(&str, GridEdit); 8] = [
 
 /// `1/4`, `1`, `16`…
 pub fn beats_label(beats: f32) -> String {
+    if beats == 0.75 {
+        return "3/4".to_string();
+    }
     match beats >= 1.0 {
         true => format!("{}", beats.round() as u32),
         false => format!("1/{}", (1.0 / beats).round() as u32),

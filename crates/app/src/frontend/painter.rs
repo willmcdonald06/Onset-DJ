@@ -53,8 +53,13 @@ pub enum Tier {
     Segment,
     /// A performance pad: a flat tile, lit with its colour along the top.
     Pad,
-    /// Just a label; underlined in its colour when on.
-    Text,
+    /// A quiet button: a small well with a hairline edge, like a group of one. Lit,
+    /// it takes the segment's tint. Everything clickable has a shape; bare text is
+    /// always a label.
+    Quiet,
+    /// A tab in a tab strip: a label, underlined in its colour when it is the
+    /// current one. Only tabs use the underline; toggles light with a tint.
+    Tab,
 }
 
 /// Something drawn on a button instead of a label.
@@ -65,6 +70,8 @@ pub enum Icon {
     /// Pointing left or right, for steps and nudges.
     Left,
     Right,
+    /// Pointing down: a dropdown's caret.
+    Down,
     /// Three sliders: the settings.
     Settings,
     /// A dot: chosen, or already there.
@@ -105,11 +112,11 @@ impl Painter {
         }
     }
 
-    /// Text actions for the mouse; boxes for fingers, which need something to aim at.
+    /// Quiet buttons for the mouse; boxes for fingers, which need something to aim at.
     pub fn quiet_tier(&self) -> Tier {
         match self.touch {
             true => Tier::Plain,
-            false => Tier::Text,
+            false => Tier::Quiet,
         }
     }
 
@@ -366,7 +373,8 @@ impl Painter {
             Tier::Plain => {}
             Tier::Segment => return self.segment_body(area, on, color, held),
             Tier::Pad => return self.pad_body(area, on, color, held),
-            Tier::Text => return self.text_body(area, on, color, held),
+            Tier::Quiet => return self.quiet_body(area, on, color, held),
+            Tier::Tab => return self.tab_body(area, on, color, held),
         }
         let l = look();
         let r = self.px(l.control_radius);
@@ -476,7 +484,50 @@ impl Painter {
         }
     }
 
-    fn text_body(&mut self, area: Area, on: bool, color: Color, held: bool) -> Color {
+    /// A quiet button's well, a little inside `area` so neighbours don't touch, then
+    /// the same states as a segment.
+    fn quiet_body(&mut self, area: Area, on: bool, color: Color, held: bool) -> Color {
+        let inset_x = self.px(2.0).min(area.width * 0.1);
+        let inset_y = self.px(1.0).min(area.height * 0.1);
+        let well = Area::new(
+            area.x + inset_x,
+            area.y + inset_y,
+            area.width - inset_x * 2.0,
+            area.height - inset_y * 2.0,
+        );
+        let r = self.px(4.0);
+        self.rounded(well, r, th().well);
+        self.push(
+            Rect::new(well.x, well.y, well.width, well.height, th().line)
+                .rounded(r)
+                .stroke(self.px(1.0)),
+        );
+        let r = self.px(look().small_radius + 1.0);
+        let inner = well.inset(self.px(2.0));
+        match (on, held) {
+            (true, _) => {
+                let alpha = match held {
+                    true => 0.32,
+                    false => 0.2,
+                };
+                self.rounded(inner, r, color.with_alpha(alpha));
+                self.lit_ink(color)
+            }
+            (false, true) => {
+                self.rounded(inner, r, th().button_held);
+                th().strong_text
+            }
+            (false, false) => match self.hovered(area) {
+                true => {
+                    self.rounded(inner, r, th().button_top);
+                    th().strong_text
+                }
+                false => th().text.with_alpha(0.78),
+            },
+        }
+    }
+
+    fn tab_body(&mut self, area: Area, on: bool, color: Color, held: bool) -> Color {
         match (on, held) {
             (true, _) => {
                 let w = self.px(14.0).min(area.width);
@@ -579,7 +630,7 @@ impl Painter {
         let size = match self.tier {
             Tier::Plain => (area.height / self.scale * 0.3).clamp(text::CAPTION, text::LABEL + 1.0),
             // Segments and text buttons are labels first: one size, readable.
-            Tier::Segment | Tier::Text => text::LABEL + 1.0,
+            Tier::Segment | Tier::Quiet | Tier::Tab => text::LABEL + 1.0,
             Tier::Pad => text::LABEL + 1.5,
         };
         if !self.touch {
@@ -672,6 +723,10 @@ impl Painter {
             Icon::Play => self.push(triangle(0, size)),
             Icon::Right => self.push(triangle(0, size * 0.7)),
             Icon::Left => self.push(triangle(2, size * 0.7)),
+            Icon::Down => self.push(
+                Rect::new(cx - size / 2.0, cy - size * 0.3, size, size * 0.6, color)
+                    .shape(Shape::Triangle { quarter_turns: 1 }),
+            ),
             Icon::Settings => {
                 let w = size * 1.15;
                 let line = self.px(1.5).max(1.0);

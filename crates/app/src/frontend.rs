@@ -10,6 +10,7 @@ mod controller_view;
 mod cue_view;
 mod deck_view;
 mod drop_view;
+mod fx_view;
 mod grabs;
 mod layout;
 mod look;
@@ -310,6 +311,8 @@ pub struct Frontend {
     browser_focus: bool,
     /// The keyboard help is open.
     show_help: bool,
+    /// The effects dropdown, open under this button.
+    fx_menu: Option<Area>,
     /// Meter levels with a falling release: decks A to D, then main.
     meters: [f32; DECKS + 1],
     /// Last browser row clicked and when, for double-click loading.
@@ -424,6 +427,7 @@ impl Frontend {
             browser_visible: 10,
             browser_focus: false,
             show_help: false,
+            fx_menu: None,
             meters: [0.0; DECKS + 1],
             last_row_click: None,
             naming: None,
@@ -674,6 +678,15 @@ impl Frontend {
             }
             UiAction::AddFolder => self.pick_folder(),
             UiAction::Help => self.show_help = !self.show_help,
+            UiAction::FxStrip => {
+                let on = !self.settings.fx_strip;
+                self.change_settings(|s| s.fx_strip = on);
+            }
+            UiAction::FxMenu => self.fx_menu = self.fx_menu.is_none().then_some(layout::NONE),
+            UiAction::FxPick(kind) => {
+                self.fx_menu = None;
+                self.send(Command::Fx(FxControl::SetKind(kind)));
+            }
             UiAction::Fx(control) => self.send(Command::Fx(control)),
             UiAction::Grid(deck, edit) => self.edit_grid(deck, edit),
             UiAction::SplitCue => {
@@ -3593,6 +3606,9 @@ impl Delegate for Frontend {
             Input::KeyDown {
                 key: Key::Escape, ..
             } if self.menu.is_some() => self.menu = None,
+            Input::KeyDown {
+                key: Key::Escape, ..
+            } if self.fx_menu.is_some() => self.fx_menu = None,
             Input::Text(text) => self.type_text(&text),
             Input::PointerUp { id, x, y } => self.pointer_up(id, x, y),
             Input::PointerCancel { id } => self.pointer_cancel(id),
@@ -3791,8 +3807,8 @@ impl Delegate for Frontend {
                     ..self.touch.opened
                 },
             ),
-            (_, true) => Layout::new(size, DisplayMode::Browse),
-            (mode, false) => Layout::new(size, mode),
+            (_, true) => Layout::new(size, DisplayMode::Browse, self.settings.fx_strip),
+            (mode, false) => Layout::new(size, mode, self.settings.fx_strip),
         };
         self.touch.vertical = layout.vertical();
         let shown = layout.shown();
@@ -3848,12 +3864,11 @@ impl Delegate for Frontend {
         });
         let top_bar = TopBar {
             quantize: state.quantize,
-            zoom_seconds: self.zoom_seconds,
             stats: &stats,
             sound: self.audio.is_running(),
             help: self.show_help,
+            fx_strip: self.settings.fx_strip,
             phase_ms,
-            decks: shown,
             fx: state.fx,
             recording: self.recording_state(),
         };
@@ -4003,6 +4018,15 @@ impl Delegate for Frontend {
             }
             None => painter.mixer(mixer),
         }
+        match layout.fx.height > 0.0 {
+            true => {
+                let button = painter.fx_strip(layout.fx, &state.fx, shown);
+                if self.fx_menu.is_some() {
+                    self.fx_menu = Some(button);
+                }
+            }
+            false => self.fx_menu = None,
+        }
 
         let drag = self.grabs.dragged_track().and_then(|(id, at)| {
             let track = self.browser.rows().find(|t| t.id == id)?;
@@ -4062,6 +4086,9 @@ impl Delegate for Frontend {
         }
         if let Some(editor) = &self.cue_editor {
             painter.cue_editor(&layout, editor);
+        }
+        if let Some(button) = self.fx_menu {
+            painter.fx_menu(&layout, button, &state.fx);
         }
         if self.show_help {
             painter.help(&layout);
@@ -4229,6 +4256,12 @@ enum UiAction {
     /// The Matching view's BPM tolerance: next step.
     MatchTolerance,
     Help,
+    /// Show or hide the effects strip.
+    FxStrip,
+    /// Open or close the effects strip's dropdown.
+    FxMenu,
+    /// An effect from the dropdown.
+    FxPick(dj_engine::FxKind),
     NewCollection(CollectionKind),
     RenameCollection,
     /// Press twice to delete the crate or playlist being viewed.

@@ -118,6 +118,7 @@ pub fn layout(size: FrameSize, opened: Opened) -> Layout {
         decks: [NONE; dj_engine::DECKS],
         mixer: NONE,
         browser: NONE,
+        fx: NONE,
         touch: Some(TouchAreas {
             phone,
             library: opened.library,

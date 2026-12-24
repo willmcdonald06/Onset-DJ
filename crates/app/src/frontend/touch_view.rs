@@ -65,7 +65,7 @@ impl Painter {
         t: TouchAreas,
         controls: Option<bool>,
     ) {
-        self.tiered(Tier::Text, |p| {
+        self.tiered(Tier::Quiet, |p| {
             p.touch_top_bar_inner(area, v, opened, t, controls)
         });
     }
@@ -150,7 +150,7 @@ impl Painter {
             quantize,
             "Quantize",
             v.quantize,
-            th().text,
+            th().cue,
             UiAction::Quantize,
         );
         rest = left;
@@ -338,7 +338,7 @@ impl Painter {
             // The way to the library, where the eye is.
             let action = UiAction::Touch(TouchAction::LoadTo(v.deck));
             let (load, _) = rest.split_left(self.px(130.0).min(rest.width), 0.0);
-            self.tiered(Tier::Text, |p| {
+            self.tiered(Tier::Quiet, |p| {
                 p.button(load, "Load a track", false, th().text, action)
             });
             return;
@@ -567,12 +567,12 @@ impl Painter {
     fn tool_tab(&mut self, area: Area, label: &str, active: bool, deck: DeckId, mode: PadMode) {
         let color = th().decks[deck.index()];
         let action = UiAction::PadMode(deck, mode);
-        self.tiered(Tier::Text, |p| p.button(area, label, active, color, action));
+        self.tiered(Tier::Tab, |p| p.button(area, label, active, color, action));
     }
 
     /// What the pads' mode has besides pads, then SLIP and REV.
     fn pad_options(&mut self, v: &DeckView<'_>, tools: &DeckTools<'_>, area: Area) {
-        self.tiered(Tier::Text, |p| p.pad_options_in(v, tools, area));
+        self.tiered(Tier::Quiet, |p| p.pad_options_in(v, tools, area));
     }
 
     fn pad_options_in(&mut self, v: &DeckView<'_>, tools: &DeckTools<'_>, area: Area) {
@@ -861,7 +861,7 @@ impl Painter {
         let ch = v.state.channel(deck);
         let color = th().decks[deck.index()];
         let (column, cue) = area.split_bottom(self.px(44.0).min(area.height * 0.28), self.px(4.0));
-        self.tiered(Tier::Text, |p| {
+        self.tiered(Tier::Quiet, |p| {
             p.button(cue, "Cue", ch.pfl, th().cue, UiAction::Pfl(deck))
         });
         let (letter, column) = column.split_top(self.px(16.0), self.px(2.0));
@@ -889,7 +889,7 @@ impl Painter {
         let gap = self.px(4.0);
         let (column, split) = area.split_bottom(self.px(44.0).min(area.height * 0.28), gap);
         let action = UiAction::SplitCue;
-        self.tiered(Tier::Text, |p| {
+        self.tiered(Tier::Quiet, |p| {
             p.button(split, "Split", m.split_cue, th().cue, action)
         });
         let h = (column.height * 0.25).min(self.px(82.0));
