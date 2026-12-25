@@ -16,6 +16,7 @@ mod menu_view;
 mod mixer_view;
 mod painter;
 mod settings_view;
+mod style;
 pub(crate) mod theme;
 mod touch;
 mod touch_layout;

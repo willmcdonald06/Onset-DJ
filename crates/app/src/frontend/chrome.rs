@@ -70,9 +70,7 @@ pub struct TopBar<'a> {
 impl Painter {
     /// The top bar's background.
     pub(super) fn bar(&mut self, area: Area) {
-        self.push(
-            Rect::new(area.x, area.y, area.width, area.height, th().panel_top).gradient(th().panel),
-        );
+        self.fill(area, th().panel);
         self.fill(
             Area::new(
                 area.x,

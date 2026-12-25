@@ -165,14 +165,9 @@ impl Painter {
         );
     }
 
-    /// A raised panel: rounded, a touch lighter at the top.
+    /// A panel: flat, with a hairline edge.
     pub fn panel(&mut self, area: Area) {
-        let r = self.px(6.0);
-        self.push(
-            Rect::new(area.x, area.y, area.width, area.height, th().panel_top)
-                .gradient(th().panel)
-                .rounded(r),
-        );
+        self.flat_panel(area);
     }
 
     /// A sunken well inside a panel.
@@ -185,48 +180,15 @@ impl Painter {
         self.hits.push(Hit { area, control });
     }
 
-    /// The body of a button: lit buttons fill with `color`; held ones darken.
+    /// The body of a button: lit buttons glow in `color`; held ones brighten.
     fn button_body(&mut self, area: Area, on: bool, color: Color, held: bool) -> Color {
-        let r = self.px(4.0);
-        let rect = Rect::new(area.x, area.y, area.width, area.height, th().button_top).rounded(r);
-        match (on, held) {
-            (true, false) => {
-                self.push(
-                    rect.shape(Shape::Fill)
-                        .gradient(darker(color, 0.62))
-                        .with_color(color),
-                );
-                ink_on(color)
-            }
-            (true, true) => {
-                self.push(
-                    rect.with_color(darker(color, 0.55))
-                        .gradient(darker(color, 0.4)),
-                );
-                ink_on(darker(color, 0.5))
-            }
-            (false, true) => {
-                self.push(rect.with_color(th().button_held));
-                th().text
-            }
-            (false, false) => {
-                self.push(rect.gradient(th().button_bottom));
-                self.push(rect.with_color(th().line).stroke(self.px(1.0)));
-                th().soft_text
-            }
-        }
+        self.flat_button_body(area, on, color, held)
     }
 
     /// The size of a button's label. Fingers' buttons are tall, so there it is the width
     /// that limits it.
     fn button_text(&self, area: Area, label: &str) -> f32 {
-        let size = (area.height / self.scale * 0.36).clamp(9.0, 14.0);
-        if !self.touch {
-            return size;
-        }
-        let width = area.width / self.scale - 6.0;
-        let fits = width / (label.chars().count().max(1) as f32 * 0.7);
-        size.min(fits).max(7.0)
+        self.button_label_size(area, label)
     }
 
     /// A clickable button with a label. `on` lights it in `color`.
@@ -269,7 +231,7 @@ impl Painter {
     ) {
         let held = self.pressed.contains(&action);
         let ink = self.button_body(area, on, color, held);
-        let size = (area.height.min(area.width) * 0.42).min(self.px(22.0));
+        let size = self.button_icon_size(area);
         self.icon(area, icon, size, ink);
         self.hit(area, Control::Button(action));
     }
@@ -336,7 +298,7 @@ impl Painter {
         self.bold(
             label_area,
             label,
-            self.finger(8.5, 10.0),
+            self.finger(8.5, 9.0),
             th().soft_text,
             Align::Center,
         );
@@ -380,7 +342,6 @@ impl Painter {
         if to - from > 0.01 {
             self.push(ring(from, to, color));
         }
-        // Cap: a disc lit from above, with a pointer dot.
         let cap = d - track * 2.0 - self.px(4.0);
         let cap_area = Area::new(
             dial.centre_x() - cap / 2.0,
@@ -388,30 +349,7 @@ impl Painter {
             cap,
             cap,
         );
-        let disc = Shape::Arc {
-            thickness: cap,
-            start: 0.0,
-            end: 2.0 * PI,
-        };
-        self.push(
-            Rect::new(cap_area.x, cap_area.y, cap, cap, th().knob_top)
-                .gradient(th().knob_bottom)
-                .shape(disc),
-        );
-        let dot = self.px(4.0);
-        let reach = cap / 2.0 - dot;
-        let (sin, cos) = angle.sin_cos();
-        let (px, py) = (
-            dial.centre_x() + sin * reach,
-            dial.y + d / 2.0 - cos * reach,
-        );
-        self.push(
-            Rect::new(px - dot / 2.0, py - dot / 2.0, dot, dot, th().text).shape(Shape::Arc {
-                thickness: dot,
-                start: 0.0,
-                end: 2.0 * PI,
-            }),
-        );
+        self.knob_cap(cap_area, angle);
     }
 
     /// A horizontal fader with a centre detent: `value` 0..1, left to right, lit from the
@@ -431,18 +369,7 @@ impl Painter {
         let lit = Area::new(at.min(detent), slot.y, (at - detent).abs(), slot_h);
         self.rounded(lit, slot_h / 2.0, color);
         let cap = Area::new(at - cap_w / 2.0, area.y, cap_w, area.height);
-        self.push(
-            Rect::new(cap.x, cap.y, cap.width, cap.height, th().fader_top)
-                .gradient(th().fader_bottom)
-                .rounded(self.px(3.0)),
-        );
-        let line = Area::new(
-            at - self.px(1.0),
-            cap.y + self.px(3.0),
-            self.px(2.0),
-            cap.height - self.px(6.0),
-        );
-        self.fill(line, th().text);
+        self.fader_cap(cap, true);
         self.hit(
             area,
             Control::Slider(slider, Drag::Horizontal { left, travel }),
@@ -501,20 +428,7 @@ impl Painter {
             cap_w,
             cap_h,
         );
-        self.push(
-            Rect::new(cap.x, cap.y, cap.width, cap.height, th().fader_top)
-                .gradient(th().fader_bottom)
-                .rounded(self.px(3.0)),
-        );
-        self.fill(
-            Area::new(
-                cap.x + self.px(3.0),
-                cy - self.px(1.0),
-                cap.width - self.px(6.0),
-                self.px(2.0),
-            ),
-            th().text,
-        );
+        self.fader_cap(cap, false);
         let drag = Drag::Vertical {
             inverted,
             top: area.y + cap_h / 2.0,
@@ -549,14 +463,3 @@ impl Painter {
 
 /// Text colour that reads on a `background` fill.
 pub use super::theme::ink_on;
-
-trait WithColor {
-    fn with_color(self, color: Color) -> Self;
-}
-
-impl WithColor for Rect {
-    fn with_color(mut self, color: Color) -> Self {
-        self.color = color;
-        self
-    }
-}

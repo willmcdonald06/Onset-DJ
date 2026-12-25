@@ -31,7 +31,7 @@ const PADS: f32 = 64.0;
 
 impl Painter {
     pub fn controller_deck(&mut self, v: DeckView<'_>, tools: DeckTools<'_>, t: TouchAreas) {
-        self.panel(v.area);
+        self.deck_backdrop(&v);
         let (inset, gap, header_h, row_h, size) = match t.phone {
             true => (5.0, 4.0, 32.0, 34.0, Header::Small),
             // A title worth reading comes before the size of the figures.
@@ -62,7 +62,7 @@ impl Painter {
     /// A deck beside nothing but waveforms: what it plays and how far it has got. The menu
     /// is at the end of one, the beat FX at the other's, and both open the menu.
     pub fn bare_deck(&mut self, v: DeckView<'_>, fx: &FxSnapshot, menu: MenuButton) {
-        self.panel(v.area);
+        self.deck_backdrop(&v);
         let gap = self.px(6.0);
         let inner = v.area.inset_x(gap);
         let inset = self.px(2.0);

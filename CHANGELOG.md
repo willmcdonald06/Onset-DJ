@@ -2,6 +2,10 @@
 
 ## 0.2.0 (unreleased)
 
+- A new look, the same on desktop and touch: flat panels and buttons with smaller labels;
+  lit buttons glow in their colour instead of filling with it; round CUE and PLAY; hot cue
+  pads numbered in the corner, filled only when set; flat knobs and fader caps. A deck's
+  colour runs along the top of its panel, bright while it plays.
 - Windows support.
 - iPhone and iPad (in development), with a layout for touch: large controls, the library
   over the decks when asked for, faders that don't jump, pinch to zoom. It can be picked on

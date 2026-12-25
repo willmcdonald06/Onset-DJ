@@ -685,14 +685,8 @@ impl Painter {
                 let fill = key_color(key);
                 match compatible {
                     true => {
-                        self.rounded(chip, self.px(3.0), fill);
-                        self.bold(
-                            chip,
-                            key.name(v.notation),
-                            self.finger(10.0, 12.0),
-                            ink_on(fill),
-                            Align::Center,
-                        );
+                        let size = self.finger(10.0, 12.0);
+                        self.chip(chip, &key.name(v.notation), fill, size);
                     }
                     false => self.bold(
                         chip,

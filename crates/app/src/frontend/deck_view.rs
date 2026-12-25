@@ -14,6 +14,7 @@ use dj_ui::{Align, Rect, WaveformStyle};
 
 use super::layout::Area;
 use super::painter::{Icon, Painter, ink_on};
+use super::style::{CORNER, Face};
 use super::theme::*;
 use super::waves::deck_letter;
 use super::{
@@ -72,7 +73,7 @@ const NARROW: f32 = 400.0;
 
 impl Painter {
     pub fn deck_panel(&mut self, v: DeckView<'_>) {
-        self.panel(v.area);
+        self.deck_backdrop(&v);
         let pad = self.px(8.0);
         let gap = self.px(6.0);
         let inner = v.area.inset(pad);
@@ -102,7 +103,7 @@ impl Painter {
     /// and loop buttons, then the pad tabs and pads, with the tempo fader on the outer
     /// edge. The overview gives way first when the panel is short.
     pub fn deck_compact(&mut self, v: DeckView<'_>) {
-        self.panel(v.area);
+        self.deck_backdrop(&v);
         let gap = self.px(5.0);
         let inner = v.area.inset(self.px(6.0));
         let (header, mut rest) = inner.split_top(self.px(34.0), gap);
@@ -138,15 +139,21 @@ impl Painter {
         let cue_lit = d.track.is_some()
             && (d.transport == Transport::CuePreview || (!playing && d.position == d.cue));
         let (cue, rest) = area.split_left(self.px(44.0), gap);
-        self.button(cue, "CUE", cue_lit, th().cue, UiAction::Cue(deck));
+        self.round_button(
+            cue,
+            Face::Label("CUE"),
+            cue_lit,
+            th().cue,
+            UiAction::Cue(deck),
+        );
         let (play, rest) = rest.split_left(self.px(44.0), gap);
         let icon = match playing {
             true => Icon::Pause,
             false => Icon::Play,
         };
-        self.icon_button(
+        self.round_button(
             play,
-            icon,
+            Face::Icon(icon),
             playing,
             th().play,
             UiAction::Deck(deck, DeckAction::PlayPause),
@@ -227,7 +234,7 @@ impl Painter {
 
     /// Browse mode's slim deck: the header and the overview, no controls.
     pub fn deck_strip(&mut self, v: DeckView<'_>) {
-        self.panel(v.area);
+        self.deck_backdrop(&v);
         let gap = self.px(6.0);
         let inner = v.area.inset(self.px(8.0));
         let (header, rest) = inner.split_top(self.px(40.0), gap);
@@ -236,19 +243,21 @@ impl Painter {
         self.stems_progress(&v, rest);
     }
 
+    /// A deck's panel, in its colour along the top while it plays.
+    pub(super) fn deck_backdrop(&mut self, v: &DeckView<'_>) {
+        let color = th().decks[v.deck.index()];
+        self.deck_frame(v.area, color, v.d.transport.is_moving());
+    }
+
     fn deck_header(&mut self, v: &DeckView<'_>, area: Area) {
         let color = th().decks[v.deck.index()];
         let d = v.d;
         // Deck letter: filled when this deck takes the keyboard.
         let (tile, rest) = area.split_left(area.height, self.px(10.0));
-        let r = self.px(5.0);
+        let r = self.px(CORNER);
         let letter_color = match v.selected {
             true => {
-                self.push(
-                    Rect::new(tile.x, tile.y, tile.width, tile.height, color)
-                        .gradient(darker(color, 0.7))
-                        .rounded(r),
-                );
+                self.push(Rect::new(tile.x, tile.y, tile.width, tile.height, color).rounded(r));
                 ink_on(color)
             }
             false => {
@@ -308,8 +317,8 @@ impl Painter {
         if let Some(k) = v.key {
             let chip_h = self.px(20.0);
             let chip = Area::new(key.x, key.y + self.px(2.0), key.width, chip_h);
-            let fill = key_color(k.key);
-            self.rounded(chip, self.px(4.0), fill);
+            let name = k.key.name(v.notation);
+            self.chip(chip, &name, key_color(k.key), 11.0);
             if k.compatible {
                 self.push(
                     Rect::new(
@@ -319,17 +328,10 @@ impl Painter {
                         chip.height + self.px(4.0),
                         th().play,
                     )
-                    .rounded(self.px(5.0))
-                    .stroke(self.px(1.5)),
+                    .rounded(self.px(CORNER + 2.0))
+                    .stroke(self.px(1.0)),
                 );
             }
-            self.bold(
-                chip,
-                k.key.name(v.notation),
-                11.0,
-                ink_on(fill),
-                Align::Center,
-            );
             let below = Area::new(
                 key.x,
                 chip.bottom() + self.px(2.0),
@@ -376,7 +378,13 @@ impl Painter {
         };
         let big = self.px(big);
         let (cue, rest) = area.split_left(big, gap);
-        self.button(cue, "CUE", cue_lit, th().cue, UiAction::Cue(deck));
+        self.round_button(
+            cue,
+            Face::Label("CUE"),
+            cue_lit,
+            th().cue,
+            UiAction::Cue(deck),
+        );
         let (play, rest) = rest.split_left(
             big,
             match narrow {
@@ -388,9 +396,9 @@ impl Painter {
             true => Icon::Pause,
             false => Icon::Play,
         };
-        self.icon_button(
+        self.round_button(
             play,
-            icon,
+            Face::Icon(icon),
             playing,
             th().play,
             UiAction::Deck(deck, DeckAction::PlayPause),
@@ -778,19 +786,8 @@ impl Painter {
                 };
                 let color = self.cue_color(deck, i);
                 let name = self.cue_labels[deck.index()][i].name.clone();
-                let named = cue.is_set() && !name.is_empty();
-                let number = match named {
-                    true => "",
-                    false => label.as_str(),
-                };
-                self.tinted_button(pad, number, cue.is_set(), color, UiAction::HotCue(deck, i));
-                if named {
-                    // The number small at the top, the name under it.
-                    let inner = pad.inset(self.px(4.0));
-                    let (top, rest) = inner.split_top(inner.height * 0.4, 0.0);
-                    self.bold(top, &label, 9.0, ink_on(color), Align::Left);
-                    self.bold(rest, name, 9.5, ink_on(color), Align::Left);
-                }
+                let action = UiAction::HotCue(deck, i);
+                self.hot_cue_pad(pad, &label, &name, cue.is_set(), color, action);
             }
             PadMode::Roll => {
                 let (label, beats) = ROLL_PADS[i];

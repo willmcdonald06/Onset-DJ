@@ -15,6 +15,7 @@ use super::layout::Area;
 use super::mixer_view::{MAIN_METER, MixerView};
 use super::painter::{Icon, Painter, ink_on};
 use super::settings_view::SettingsAction;
+use super::style::{CORNER, Face};
 use super::theme::*;
 use super::touch::{DeckTool, TouchAction};
 use super::touch_layout::{Opened, PHONE_CROSSFADER, PHONE_FADER, TouchAreas};
@@ -165,7 +166,7 @@ impl Painter {
     }
 
     pub fn touch_deck(&mut self, v: DeckView<'_>, tools: DeckTools<'_>, t: TouchAreas) {
-        self.panel(v.area);
+        self.deck_backdrop(&v);
         match t.phone {
             true => self.phone_deck(&v, &tools),
             false => self.tablet_deck(&v, &tools),
@@ -196,9 +197,10 @@ impl Painter {
         let (body, loops) = body.split_bottom(self.px(44.0), gap);
         self.touch_loops(v, loops);
 
-        let (tabs, body) = body.split_top(self.px(44.0), gap);
+        let (tabs, body) = body.split_top(self.px(40.0), gap);
+        self.segments_well(tabs);
         let shares = PAD_TOOLS.map(|(label, _)| label.len() as f32 + 3.0);
-        let cells = tabs.shares(shares, self.px(3.0));
+        let cells = tabs.shares(shares, 0.0);
         for (cell, (label, mode)) in cells.into_iter().zip(PAD_TOOLS) {
             self.tool_tab(cell, label, v.pads.mode == mode, v.deck, mode);
         }
@@ -274,7 +276,7 @@ impl Painter {
         if v.area.height <= 0.0 {
             return;
         }
-        self.panel(v.area);
+        self.deck_backdrop(&v);
         let inner = v.area.inset(self.px(6.0));
         let gap = self.px(6.0);
         if t.controller {
@@ -376,7 +378,7 @@ impl Painter {
     fn deck_tile(&mut self, v: &DeckView<'_>, tile: Area) {
         let color = th().decks[v.deck.index()];
         let tile_rect =
-            Rect::new(tile.x, tile.y, tile.width, tile.height, color).rounded(self.px(6.0));
+            Rect::new(tile.x, tile.y, tile.width, tile.height, color).rounded(self.px(CORNER));
         let ink = match v.selected {
             true => {
                 self.push(tile_rect.gradient(darker(color, 0.7)));
@@ -394,8 +396,9 @@ impl Painter {
 
     /// The key, outlined when it mixes with the other deck's.
     fn key_chip(&mut self, chip: Area, k: KeyDisplay, notation: KeyNotation) {
-        let fill = key_color(k.key);
-        self.rounded(chip, self.px(4.0), fill);
+        let color = key_color(k.key);
+        let name = k.key.name(notation);
+        self.chip(chip, &name, color, 12.0);
         if k.compatible {
             let o = self.px(2.0);
             self.push(
@@ -406,12 +409,10 @@ impl Painter {
                     chip.height + 2.0 * o,
                     th().play,
                 )
-                .rounded(self.px(5.0))
-                .stroke(self.px(1.5)),
+                .rounded(self.px(CORNER + 2.0))
+                .stroke(self.px(1.0)),
             );
         }
-        let name = k.key.name(notation);
-        self.bold(chip, name, 12.0, ink_on(fill), Align::Center);
     }
 
     /// The letter, then the title over the BPM, key and time: there is no room beside it.
@@ -476,13 +477,14 @@ impl Painter {
         let playing = d.transport.is_moving();
         let cue_lit = d.track.is_some()
             && (d.transport == Transport::CuePreview || (!playing && d.position == d.cue));
-        self.button(cue, "CUE", cue_lit, th().cue, UiAction::Cue(deck));
+        let cue_face = Face::Label("CUE");
+        self.round_button(cue, cue_face, cue_lit, th().cue, UiAction::Cue(deck));
         let icon = match playing {
             true => Icon::Pause,
             false => Icon::Play,
         };
         let action = UiAction::Deck(deck, DeckAction::PlayPause);
-        self.icon_button(play, icon, playing, th().play, action);
+        self.round_button(play, Face::Icon(icon), playing, th().play, action);
         let label = match d.sync_master && d.sync_lock {
             true => "MASTER",
             false => "SYNC",
@@ -544,22 +546,7 @@ impl Painter {
 
     fn tool_tab(&mut self, area: Area, label: &str, active: bool, deck: DeckId, mode: PadMode) {
         let color = th().decks[deck.index()];
-        let ink = match active {
-            true => {
-                self.rounded(area, self.px(5.0), th().selected_row);
-                let line = self.px(3.0);
-                let under = Area::new(area.x, area.bottom() - line, area.width, line);
-                self.rounded(under, line / 2.0, color);
-                th().strong_text
-            }
-            false => {
-                self.rounded(area, self.px(5.0), th().well);
-                th().soft_text
-            }
-        };
-        self.bold(area, label, 11.0, ink, Align::Center);
-        let action = UiAction::PadMode(deck, mode);
-        self.hit(area, super::Control::Button(action));
+        self.segment(area, label, active, color, UiAction::PadMode(deck, mode));
     }
 
     /// What the pads' mode has besides pads, then SLIP and REV.
