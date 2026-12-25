@@ -68,7 +68,7 @@ impl Painter {
                 Align::Left,
             );
             p.rounded(delete, p.px(4.0), th().button_bottom);
-            p.bold(delete, "DELETE", 9.0, th().danger, Align::Center);
+            p.bold(delete, "Delete", 9.0, th().danger, Align::Center);
             p.hit(delete, Control::CueDelete);
 
             let (field, rest) = rest.split_top(p.px(28.0), p.px(10.0));

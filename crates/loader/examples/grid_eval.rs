@@ -388,6 +388,37 @@ fn score(reference: &Reference) -> Option<Score> {
             println!("BARS\t{truth}\t{}\t{name}", flat.join("\t"));
         }
     }
+    // Training data for the downbeat model: each beat's features and its place in
+    // the bar, where the reference's bar lines are clear and our beats are right.
+    if std::env::var_os("DUMP").is_some() && hit_rate(&beats, &grid, 1.0, 0.0) >= 0.85 {
+        let mut counts = [0usize; 4];
+        for &t in &downbeats {
+            counts[(grid.beat_at(t).round() as i64).rem_euclid(4) as usize] += 1;
+        }
+        let total: usize = counts.iter().sum();
+        let (truth, top) = counts
+            .iter()
+            .enumerate()
+            .max_by_key(|c| c.1)
+            .map(|(i, c)| (i, *c))
+            .unwrap_or((0, 0));
+        if total >= 8 && top * 10 >= total * 7 {
+            let frames = track.ready_frames();
+            let mut onsets = dj_analysis::tempo::OnsetAnalyser::new(rate(), frames);
+            for i in 0..frames {
+                let (l, r) = track.frame_unchecked_ready(i);
+                onsets.push(l, r);
+            }
+            let onsets = onsets.finish();
+            let mut out = String::new();
+            for (beat, f) in dj_analysis::downbeat::features(&onsets, &grid) {
+                let place = (beat - truth as i64).rem_euclid(4);
+                let values: Vec<String> = f.iter().map(|v| format!("{v:.4}")).collect();
+                out += &format!("DUMP\t{name}\t{beat}\t{place}\t{}\n", values.join("\t"));
+            }
+            print!("{out}");
+        }
+    }
     let hits = hit_rate(&beats, &grid, 1.0, shift);
     let bars = hit_rate(&downbeats, &grid, 4.0, shift / 4.0);
     let ratio = grid.period / reference_grid.period;

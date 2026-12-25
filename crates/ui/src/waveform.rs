@@ -31,10 +31,12 @@ struct ViewUniform {
     bins_per_px: f32,
     span: u32,
     brightness: f32,
-    /// 0 = spectrum colours, 1 = three bands.
+    /// 0 = spectrum colours, 1 = three bands, 2 = tone.
     style: u32,
     /// 1: time runs up the view.
     vertical: u32,
+    /// Tone's colour, rgb (a unused).
+    tint: [f32; 4],
 }
 
 /// A summary on the GPU.
@@ -344,7 +346,9 @@ fn view_uniform(
         style: match view.style {
             WaveformStyle::Spectrum => 0,
             WaveformStyle::ThreeBand => 1,
+            WaveformStyle::Tone => 2,
         },
         vertical: u32::from(view.vertical),
+        tint: [view.tint.r, view.tint.g, view.tint.b, 1.0],
     })
 }

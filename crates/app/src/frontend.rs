@@ -10,13 +10,14 @@ mod controller_view;
 mod cue_view;
 mod deck_view;
 mod drop_view;
+mod fx_view;
 mod grabs;
 mod layout;
+mod look;
 mod menu_view;
 mod mixer_view;
 mod painter;
 mod settings_view;
-mod style;
 pub(crate) mod theme;
 mod touch;
 mod touch_layout;
@@ -29,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use dj_analysis::Key as MusicalKey;
 use dj_analysis::KeyNotation;
-use dj_analysis::{Parts as AnalysisParts, TrackAnalysis, Transient};
+use dj_analysis::{Parts as AnalysisParts, Phrase, TrackAnalysis, Transient};
 use dj_audio_io::{AudioOutput, CallbackStats, Rescue};
 use dj_engine::{
     ChannelControl, Command, DECKS, DeckAction, DeckId, DeckSnapshot, EngineHandle, EngineSnapshot,
@@ -152,6 +153,9 @@ struct DeckInfo {
     analysis: Option<Arc<TrackAnalysis>>,
     /// Attacks found in the analysis's waveform, for the spike markers.
     transients: Vec<Transient>,
+    /// The track's phrases, and the grid they were found on (redone when it moves).
+    phrases: Vec<Phrase>,
+    phrase_grid: Option<BeatGrid>,
     /// The file, as the library knows it.
     path: Option<PathBuf>,
     /// The key from the library: a sidecar's (which beats the app's own), or the
@@ -261,6 +265,8 @@ pub struct Frontend {
     waiting_notices: Vec<String>,
     /// Clickable areas from the last frame.
     hits: Vec<Hit>,
+    /// Where the mouse last was, for hover.
+    mouse: Option<(f32, f32)>,
     /// The last frame's UI scale (physical pixels per logical pixel).
     scale: f32,
     /// What the mouse and each finger are holding.
@@ -286,6 +292,8 @@ pub struct Frontend {
     worker: Option<LibraryWorker>,
     controller_events: mpsc::Receiver<UiEvent>,
     browser: Browser,
+    /// Cover art thumbnails for the browser and the deck headers.
+    artwork: crate::artwork::Artwork,
     /// The library changed; reload the browser's list soon.
     browser_dirty: bool,
     stem_model: StemModel,
@@ -303,6 +311,8 @@ pub struct Frontend {
     browser_focus: bool,
     /// The keyboard help is open.
     show_help: bool,
+    /// The effects dropdown, open under this button.
+    fx_menu: Option<Area>,
     /// Meter levels with a falling release: decks A to D, then main.
     meters: [f32; DECKS + 1],
     /// Last browser row clicked and when, for double-click loading.
@@ -389,6 +399,7 @@ impl Frontend {
             notice: None,
             waiting_notices: Vec::new(),
             hits: Vec::new(),
+            mouse: None,
             scale: 1.0,
             grabs: Grabs::default(),
             last_slider_press: None,
@@ -405,6 +416,7 @@ impl Frontend {
             worker,
             controller_events,
             browser: Browser::new(),
+            artwork: crate::artwork::Artwork::new(dj_platform::data_dir().join("artwork")),
             browser_dirty: true,
             stem_model: StemModel::current(),
             stem_device: None,
@@ -415,6 +427,7 @@ impl Frontend {
             browser_visible: 10,
             browser_focus: false,
             show_help: false,
+            fx_menu: None,
             meters: [0.0; DECKS + 1],
             last_row_click: None,
             naming: None,
@@ -665,6 +678,15 @@ impl Frontend {
             }
             UiAction::AddFolder => self.pick_folder(),
             UiAction::Help => self.show_help = !self.show_help,
+            UiAction::FxStrip => {
+                let on = !self.settings.fx_strip;
+                self.change_settings(|s| s.fx_strip = on);
+            }
+            UiAction::FxMenu => self.fx_menu = self.fx_menu.is_none().then_some(layout::NONE),
+            UiAction::FxPick(kind) => {
+                self.fx_menu = None;
+                self.send(Command::Fx(FxControl::SetKind(kind)));
+            }
             UiAction::Fx(control) => self.send(Command::Fx(control)),
             UiAction::Grid(deck, edit) => self.edit_grid(deck, edit),
             UiAction::SplitCue => {
@@ -1119,6 +1141,9 @@ impl Frontend {
     }
 
     fn pointer_move(&mut self, pointer: PointerId, x: f32, y: f32) {
+        if pointer == PointerId::Mouse {
+            self.mouse = Some((x, y));
+        }
         let holding = self.grabs.moved(pointer, (x, y));
         if self.menu.is_some() && !holding {
             let hover = self
@@ -1984,7 +2009,11 @@ impl Frontend {
                 self.apply_theme();
             }
             SettingRow::Waveform => {
-                let styles = [WaveformStyle::Spectrum, WaveformStyle::ThreeBand];
+                let styles = [
+                    WaveformStyle::ThreeBand,
+                    WaveformStyle::Spectrum,
+                    WaveformStyle::Tone,
+                ];
                 let style = step(&styles, &s.waveform, by);
                 self.change_settings(|s| s.waveform = style);
             }
@@ -2379,11 +2408,13 @@ impl Frontend {
                     },
                     SettingRow::Waveform => (
                         match s.waveform {
+                            WaveformStyle::Tone => "Deck colour",
                             WaveformStyle::Spectrum => "Spectrum",
                             WaveformStyle::ThreeBand => "Three bands",
                         }
                         .to_string(),
                         match s.waveform {
+                            WaveformStyle::Tone => "Bass, mids and highs in the deck's colour",
                             WaveformStyle::Spectrum => "Red bass, green mids, blue highs",
                             WaveformStyle::ThreeBand => "Low, mid and high bands layered",
                         }
@@ -3386,6 +3417,8 @@ impl Frontend {
                         track: Some(info),
                         analysis: None,
                         transients: Vec::new(),
+                        phrases: Vec::new(),
+                        phrase_grid: None,
                         path: Some(path),
                         stored_key: None,
                         saved_cues: cues,
@@ -3506,6 +3539,36 @@ impl Frontend {
     }
 
     /// The loader's info and analysis for what is on `deck` now, if they match it.
+    /// Find each deck's phrases again when its grid has changed (a new analysis, or
+    /// the grid moved by hand). They follow the grid the waveform's bar lines do.
+    fn refresh_phrases(&mut self, state: &EngineSnapshot) {
+        for deck in DeckId::ALL {
+            let d = state.deck(deck);
+            let info = &mut self.decks[deck.index()];
+            let analysis = match info.track.as_ref().filter(|t| Some(t.id) == d.track) {
+                Some(_) => info.analysis.as_deref(),
+                None => None,
+            };
+            let grid = analysis.and_then(|a| d.grid.or(a.grid.map(|g| g.grid)));
+            if grid == info.phrase_grid {
+                continue;
+            }
+            info.phrase_grid = grid;
+            info.phrases = match (analysis, grid) {
+                (Some(analysis), Some(grid)) => dj_analysis::phrase::phrases(analysis, &grid),
+                _ => Vec::new(),
+            };
+        }
+    }
+
+    /// A deck's phrases, while its analysis is shown.
+    fn phrases(&self, deck: DeckId, analysis: Option<&TrackAnalysis>) -> &[Phrase] {
+        match analysis {
+            Some(_) => &self.decks[deck.index()].phrases,
+            None => &[],
+        }
+    }
+
     fn info(
         &self,
         deck: DeckId,
@@ -3543,6 +3606,9 @@ impl Delegate for Frontend {
             Input::KeyDown {
                 key: Key::Escape, ..
             } if self.menu.is_some() => self.menu = None,
+            Input::KeyDown {
+                key: Key::Escape, ..
+            } if self.fx_menu.is_some() => self.fx_menu = None,
             Input::Text(text) => self.type_text(&text),
             Input::PointerUp { id, x, y } => self.pointer_up(id, x, y),
             Input::PointerCancel { id } => self.pointer_cancel(id),
@@ -3719,6 +3785,7 @@ impl Delegate for Frontend {
 
     fn scene(&mut self, size: FrameSize) -> Scene {
         self.scale = size.scale;
+        self.artwork.pump();
         let state = self.engine.snapshot();
         let stats = self.stats.snapshot();
         let peaks: [f32; DECKS + 1] = std::array::from_fn(|i| match i {
@@ -3740,8 +3807,8 @@ impl Delegate for Frontend {
                     ..self.touch.opened
                 },
             ),
-            (_, true) => Layout::new(size, DisplayMode::Browse),
-            (mode, false) => Layout::new(size, mode),
+            (_, true) => Layout::new(size, DisplayMode::Browse, self.settings.fx_strip),
+            (mode, false) => Layout::new(size, mode, self.settings.fx_strip),
         };
         self.touch.vertical = layout.vertical();
         let shown = layout.shown();
@@ -3751,12 +3818,23 @@ impl Delegate for Frontend {
         }
         let mut painter = Painter::new(size.scale, self.grabs.buttons());
         painter.touch = layout.touch.is_some();
+        painter.hover = match painter.touch || !self.grabs.buttons().is_empty() {
+            true => None,
+            false => self.mouse.and_then(|(x, y)| {
+                self.hits
+                    .iter()
+                    .rev()
+                    .find(|h| h.area.contains(x, y))
+                    .map(|h| h.area)
+            }),
+        };
         painter.cue_labels = std::array::from_fn(|d| self.decks[d].cue_labels.clone());
         let style = self.settings.waveform;
 
         // Shared scale for both scrolling waveforms: frames per physical pixel at 1:1.
         let base_fpp = self.zoom_seconds * layout.zoom_share() * state.sample_rate as f64
             / layout.wave_length() as f64;
+        self.refresh_phrases(&state);
         let analyses = DeckId::ALL.map(|deck| self.info(deck, state.deck(deck)).1);
 
         let keys = self.sounding_keys(&state);
@@ -3786,12 +3864,11 @@ impl Delegate for Frontend {
         });
         let top_bar = TopBar {
             quantize: state.quantize,
-            zoom_seconds: self.zoom_seconds,
             stats: &stats,
             sound: self.audio.is_running(),
             help: self.show_help,
+            fx_strip: self.settings.fx_strip,
             phase_ms,
-            decks: shown,
             fx: state.fx,
             recording: self.recording_state(),
         };
@@ -3819,6 +3896,7 @@ impl Delegate for Frontend {
         for &deck in shown {
             let d = state.deck(deck);
             let (area, analysis) = (layout.waveform(deck), analyses[deck.index()]);
+            let phrases = self.phrases(deck, analysis);
             // With four lanes and no transient strip, bar lines stay in their lane.
             let look = match layout.compact() {
                 true => waves::WaveLook {
@@ -3828,8 +3906,8 @@ impl Delegate for Frontend {
                 false => look,
             };
             match layout.vertical() {
-                true => painter.scrolling_vertical(deck, area, d, analysis, &look),
-                false => painter.scrolling(deck, area, d, analysis, &look),
+                true => painter.scrolling_vertical(deck, area, d, analysis, phrases, &look),
+                false => painter.scrolling(deck, area, d, analysis, phrases, &look),
             }
         }
         let transients = DeckId::PAIR.map(|deck| match analyses[deck.index()] {
@@ -3889,6 +3967,7 @@ impl Delegate for Frontend {
                 d,
                 info,
                 analysis,
+                phrases: self.phrases(deck, analysis),
                 selected: deck == self.selected,
                 sample_rate: state.sample_rate,
                 key,
@@ -3899,6 +3978,7 @@ impl Delegate for Frontend {
                 sampler: &state.sampler,
                 sample_names: &self.sample_names,
                 stems_coming: self.stems_coming(deck).map(|data| &**data),
+                art: deck_info.path.as_deref().and_then(|p| self.artwork.get(p)),
             };
             match (layout.touch, layout.full_decks(), layout.compact()) {
                 (Some(t), true, _) => {
@@ -3938,6 +4018,15 @@ impl Delegate for Frontend {
             }
             None => painter.mixer(mixer),
         }
+        match layout.fx.height > 0.0 {
+            true => {
+                let button = painter.fx_strip(layout.fx, &state.fx, shown);
+                if self.fx_menu.is_some() {
+                    self.fx_menu = Some(button);
+                }
+            }
+            false => self.fx_menu = None,
+        }
 
         let drag = self.grabs.dragged_track().and_then(|(id, at)| {
             let track = self.browser.rows().find(|t| t.id == id)?;
@@ -3967,6 +4056,7 @@ impl Delegate for Frontend {
             delete_armed: self.delete_armed,
             side_scroll: self.touch.side_scroll,
             phone: layout.touch.is_some_and(|t| t.phone),
+            artwork: &self.artwork,
         };
         // The touch layout only has it while it is asked for.
         if layout.browser.height > 0.0 {
@@ -3996,6 +4086,9 @@ impl Delegate for Frontend {
         }
         if let Some(editor) = &self.cue_editor {
             painter.cue_editor(&layout, editor);
+        }
+        if let Some(button) = self.fx_menu {
+            painter.fx_menu(&layout, button, &state.fx);
         }
         if self.show_help {
             painter.help(&layout);
@@ -4163,6 +4256,12 @@ enum UiAction {
     /// The Matching view's BPM tolerance: next step.
     MatchTolerance,
     Help,
+    /// Show or hide the effects strip.
+    FxStrip,
+    /// Open or close the effects strip's dropdown.
+    FxMenu,
+    /// An effect from the dropdown.
+    FxPick(dj_engine::FxKind),
     NewCollection(CollectionKind),
     RenameCollection,
     /// Press twice to delete the crate or playlist being viewed.

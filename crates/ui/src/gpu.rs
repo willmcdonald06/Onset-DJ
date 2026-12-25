@@ -9,6 +9,7 @@ use anyhow::Context as _;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
+use crate::image::ImageRenderer;
 use crate::rects::RectRenderer;
 use crate::scene::Scene;
 use crate::text::TextRenderer;
@@ -19,6 +20,7 @@ struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     rects: RectRenderer,
+    images: ImageRenderer,
     waveforms: WaveformRenderer,
     overlay: RectRenderer,
     text: TextRenderer,
@@ -29,6 +31,7 @@ struct Renderer {
 impl Renderer {
     fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let rects = RectRenderer::new(&device, format);
+        let images = ImageRenderer::new(&device, format);
         let waveforms = WaveformRenderer::new(&device, format);
         let overlay = RectRenderer::new(&device, format);
         let text = TextRenderer::new(&device, &queue, format);
@@ -38,6 +41,7 @@ impl Renderer {
             device,
             queue,
             rects,
+            images,
             waveforms,
             overlay,
             text,
@@ -58,6 +62,8 @@ impl Renderer {
         let (device, queue) = (&self.device, &self.queue);
         self.rects
             .prepare(device, queue, &scene.rects, width, height);
+        self.images
+            .prepare(device, queue, &scene.images, width, height);
         self.waveforms
             .prepare(device, queue, &scene.waveforms, width, height);
         self.overlay
@@ -96,6 +102,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             self.rects.draw(&mut pass);
+            self.images.draw(&mut pass);
             self.waveforms.draw(&mut pass);
             self.overlay.draw(&mut pass);
             self.text.draw(&mut pass)?;

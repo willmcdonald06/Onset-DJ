@@ -161,6 +161,8 @@ pub struct Settings {
     pub theme: String,
     pub display_mode: DisplayMode,
     pub touch_view: TouchView,
+    /// Whether the effects strip is shown (the FX button in the top bar).
+    pub fx_strip: bool,
     /// Substring of the output device's name; `None` for the system default.
     pub audio_device: Option<String>,
     /// Period size in frames; `None` for the device's default.
@@ -195,6 +197,7 @@ impl Default for Settings {
             theme: "dark".to_string(),
             display_mode: DisplayMode::default(),
             touch_view: TouchView::default(),
+            fx_strip: true,
             audio_device: audio.device,
             buffer_frames: audio.buffer_frames,
             sample_rate: audio.sample_rate,
@@ -394,6 +397,8 @@ impl Settings {
              {layout_key} = \"{layout}\"\n\
              # The touch layout: \"controls\", \"controller\" (for playing on one) or \"auto\".\n\
              touch_view = \"{touch_view}\"\n\
+             # The effects strip under the waveforms (the FX button in the top bar).\n\
+             fx_strip = {fx_strip}\n\
              \n\
              [sampler]\n\
              # One file per slot (\"\" for empty), and one-shot, gate or loop.\n\
@@ -425,6 +430,7 @@ impl Settings {
             layout_key = LAYOUT_KEY,
             layout = display_mode_name(self.display_mode),
             touch_view = self.touch_view.name(),
+            fx_strip = self.fx_strip,
             notation = key_notation_name(self.key_notation),
             waveform = waveform_style_name(self.waveform),
             theme = toml_string(&self.theme),
@@ -527,6 +533,7 @@ struct DisplayFile {
     /// desktop's layout, and saved it, before there was one for them.
     mobile_layout: Option<String>,
     touch_view: Option<String>,
+    fx_strip: Option<bool>,
 }
 
 const LAYOUT_KEY: &str = match TOUCH_DEVICE {
@@ -617,6 +624,9 @@ impl File {
                 None => problems.push(format!("{LAYOUT_KEY} = {name:?} isn't known")),
             }
         }
+        if let Some(on) = self.display.fx_strip {
+            s.fx_strip = on;
+        }
         if let Some(name) = self.display.touch_view {
             match TouchView::ALL.into_iter().find(|v| v.name() == name) {
                 Some(view) => s.touch_view = view,
@@ -694,6 +704,7 @@ fn toml_string(value: &str) -> String {
 /// Parse a `--waveform` value.
 pub fn parse_waveform_style(value: &str) -> Option<WaveformStyle> {
     match value.to_ascii_lowercase().as_str() {
+        "tone" | "deck" => Some(WaveformStyle::Tone),
         "spectrum" | "rgb" => Some(WaveformStyle::Spectrum),
         "bands" | "3band" | "three-band" => Some(WaveformStyle::ThreeBand),
         _ => None,
@@ -724,6 +735,7 @@ fn display_mode_name(mode: DisplayMode) -> &'static str {
 
 fn waveform_style_name(style: WaveformStyle) -> &'static str {
     match style {
+        WaveformStyle::Tone => "tone",
         WaveformStyle::Spectrum => "spectrum",
         WaveformStyle::ThreeBand => "bands",
     }
@@ -814,7 +826,7 @@ mod tests {
         );
         assert_eq!(parse_waveform_style("RGB"), Some(WaveformStyle::Spectrum));
         assert_eq!(parse_waveform_style("nope"), None);
-        assert_eq!(Settings::default().waveform, WaveformStyle::Spectrum);
+        assert_eq!(Settings::default().waveform, WaveformStyle::ThreeBand);
     }
 
     #[test]
@@ -826,6 +838,7 @@ mod tests {
             theme: "my \"own\"".to_string(),
             display_mode: DisplayMode::Vertical,
             touch_view: TouchView::Controller,
+            fx_strip: false,
             audio_device: Some("DJ-505 \"USB\"".to_string()),
             buffer_frames: None,
             sample_rate: 44_100,

@@ -85,12 +85,12 @@ impl Painter {
         };
         let knob_h = knobs.height / 5.0;
         let rows: [(&str, f32, bool, dj_ui::Color, Slider); 5] = [
-            ("TRIM", ch.trim, true, th().text, Slider::Trim(deck)),
-            ("HI", ch.eq[2], true, color, Slider::Eq(deck, 2)),
-            ("MID", ch.eq[1], true, color, Slider::Eq(deck, 1)),
-            ("LOW", ch.eq[0], true, color, Slider::Eq(deck, 0)),
+            ("Trim", ch.trim, true, th().text, Slider::Trim(deck)),
+            ("High", ch.eq[2], true, th().text, Slider::Eq(deck, 2)),
+            ("Mid", ch.eq[1], true, th().text, Slider::Eq(deck, 1)),
+            ("Low", ch.eq[0], true, th().text, Slider::Eq(deck, 0)),
             (
-                "FILTER",
+                "Filter",
                 (ch.filter + 1.0) / 2.0,
                 true,
                 th().filter,
@@ -105,13 +105,22 @@ impl Painter {
                 knob_h - self.px(2.0),
             );
             self.knob(cell, label, value, centred, c, slider);
+            // Trim, the EQ and the filter are three jobs: a hairline between them.
+            if i == 0 || i == 3 {
+                let w = knobs.width * 0.5;
+                let y = (cell.bottom() + self.px(1.0)).round();
+                self.fill(
+                    Area::new(knobs.centre_x() - w / 2.0, y, w, self.px(1.0)),
+                    th().line,
+                );
+            }
         }
 
         // Deck letter, fader and meter, headphone cue.
         let (letter, rest) = rest.split_top(self.px(14.0), self.px(4.0));
         self.bold(letter, deck_letter(deck), 11.0, color, Align::Center);
         let (column, cue) = rest.split_top(rest.height - self.px(30.0), self.px(6.0));
-        let meter_w = self.px(6.0);
+        let meter_w = self.px(4.0);
         let (meter, fader) = match deck.is_left() {
             true => column.split_right(meter_w, self.px(4.0)),
             false => column.split_left(meter_w, self.px(4.0)),
@@ -121,7 +130,7 @@ impl Painter {
             ch.fader,
             false,
             false,
-            th().text,
+            th().soft_text.with_alpha(0.45),
             Slider::Fader(deck),
         );
         self.meter(
@@ -133,7 +142,7 @@ impl Painter {
             ),
             v.meters[deck.index()],
         );
-        self.button(cue, "CUE", ch.pfl, th().cue, UiAction::Pfl(deck));
+        self.cue_action(cue, ch.pfl, deck);
     }
 
     /// Four slim channel strips, C and A left of the master section, B and D right of
@@ -173,12 +182,12 @@ impl Painter {
         let fader_min = self.px(90.0);
         let knob_h = ((column.height - fader_min) / 5.0).clamp(self.px(26.0), self.px(46.0));
         let rows: [(&str, f32, dj_ui::Color, Slider); 5] = [
-            ("TRIM", ch.trim, th().text, Slider::Trim(deck)),
-            ("HI", ch.eq[2], color, Slider::Eq(deck, 2)),
-            ("MID", ch.eq[1], color, Slider::Eq(deck, 1)),
-            ("LOW", ch.eq[0], color, Slider::Eq(deck, 0)),
+            ("Trim", ch.trim, th().text, Slider::Trim(deck)),
+            ("High", ch.eq[2], th().text, Slider::Eq(deck, 2)),
+            ("Mid", ch.eq[1], th().text, Slider::Eq(deck, 1)),
+            ("Low", ch.eq[0], th().text, Slider::Eq(deck, 0)),
             (
-                "FILTER",
+                "Filter",
                 (ch.filter + 1.0) / 2.0,
                 th().filter,
                 Slider::Filter(deck),
@@ -217,7 +226,7 @@ impl Painter {
             ch.fader,
             false,
             false,
-            th().text,
+            th().soft_text.with_alpha(0.45),
             Slider::Fader(deck),
         );
         self.meter(
@@ -229,7 +238,7 @@ impl Painter {
             ),
             v.meters[deck.index()],
         );
-        self.button(cue, "CUE", ch.pfl, th().cue, UiAction::Pfl(deck));
+        self.cue_action(cue, ch.pfl, deck);
     }
 
     /// Main and headphone levels, the headphone cue/main blend, split cue and the main
@@ -237,11 +246,11 @@ impl Painter {
     fn master_section(&mut self, area: Area, v: &MixerView<'_>) {
         let m = &v.state.master;
         let (label, rest) = area.split_top(self.px(14.0), self.px(4.0));
-        self.bold(label, "MAIN", 9.0, th().soft_text, Align::Center);
+        self.bold(label, "Main", 9.5, th().soft_text, Align::Center);
         // A little smaller where three of them and the rest wouldn't fit.
         let knob_h = ((rest.height - self.px(94.0)) / 3.0).clamp(self.px(38.0), self.px(46.0));
         let (main, rest) = rest.split_top(knob_h, self.px(4.0));
-        self.knob(main, "LEVEL", m.main_level, false, th().text, Slider::Main);
+        self.knob(main, "Level", m.main_level, false, th().text, Slider::Main);
         let meter_h = (rest.height - 3.0 * knob_h - self.px(56.0)).max(self.px(20.0));
         let (meter, rest) = rest.split_top(meter_h, self.px(6.0));
         let w = self.px(6.0);
@@ -250,26 +259,28 @@ impl Painter {
             v.meters[MAIN_METER],
         );
         let (heading, rest) = rest.split_top(self.px(12.0), self.px(2.0));
-        self.bold(heading, "PHONES", 9.0, th().soft_text, Align::Center);
+        self.bold(heading, "Phones", 9.5, th().soft_text, Align::Center);
         let (phones, rest) = rest.split_top(knob_h, self.px(4.0));
         self.knob(
             phones,
-            "LEVEL",
+            "Level",
             m.phones_level,
             false,
             th().text,
             Slider::Phones,
         );
         let (mix, rest) = rest.split_top(knob_h, self.px(6.0));
-        self.knob(
-            mix,
-            "CUE · MAIN",
-            m.cue_mix,
-            false,
-            th().cue,
-            Slider::CueMix,
-        );
+        self.knob(mix, "Cue mix", m.cue_mix, false, th().cue, Slider::CueMix);
         let (split, _) = rest.split_top(self.px(22.0), 0.0);
-        self.button(split, "SPLIT", m.split_cue, th().cue, UiAction::SplitCue);
+        self.tiered(self.quiet_tier(), |p| {
+            p.button(split, "Split", m.split_cue, th().cue, UiAction::SplitCue)
+        });
+    }
+
+    /// A channel's headphone cue: a text action, lit in the cue colour.
+    fn cue_action(&mut self, area: Area, on: bool, deck: DeckId) {
+        self.tiered(self.quiet_tier(), |p| {
+            p.button(area, "Cue", on, th().cue, UiAction::Pfl(deck))
+        });
     }
 }

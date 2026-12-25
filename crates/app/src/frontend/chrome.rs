@@ -4,14 +4,14 @@
 //! Around the decks: the top bar, notices and the keyboard help.
 
 use dj_audio_io::{HISTOGRAM_BUCKETS, StatsSnapshot};
-use dj_engine::{DeckId, FxControl, FxSnapshot, FxTarget};
+use dj_engine::{DeckId, FxSnapshot};
 use dj_ui::{Align, Color, Rect};
 
-use super::deck_view::beats_label;
 use super::layout::{Area, Layout};
 use super::painter::Painter;
+use super::painter::Tier;
 use super::theme::*;
-use super::{Control, Slider, UiAction};
+use super::{Control, UiAction};
 
 /// Keyboard shortcuts, as shown by HELP: (keys, what they do).
 const SHORTCUTS: [(&str, &str); 33] = [
@@ -52,16 +52,15 @@ const SHORTCUTS: [(&str, &str); 33] = [
 
 pub struct TopBar<'a> {
     pub quantize: bool,
-    pub zoom_seconds: f64,
     pub stats: &'a StatsSnapshot,
     /// An audio device is open.
     pub sound: bool,
     pub help: bool,
+    /// The effects strip is shown.
+    pub fx_strip: bool,
     /// Kick offset in ms between two playing decks, and which (the first is ahead
     /// when positive).
     pub phase_ms: Option<(f64, DeckId, DeckId)>,
-    /// The decks on screen, for the FX target buttons.
-    pub decks: &'a [DeckId],
     pub fx: FxSnapshot,
     /// Seconds recorded so far, while recording.
     pub recording: Option<f64>,
@@ -70,7 +69,9 @@ pub struct TopBar<'a> {
 impl Painter {
     /// The top bar's background.
     pub(super) fn bar(&mut self, area: Area) {
-        self.fill(area, th().panel);
+        self.push(
+            Rect::new(area.x, area.y, area.width, area.height, th().panel_top).gradient(th().panel),
+        );
         self.fill(
             Area::new(
                 area.x,
@@ -82,7 +83,13 @@ impl Painter {
         );
     }
 
+    /// The bar along the top. Its controls are plain labels, with the ones that pick
+    /// between options (FX target, zoom) in segmented groups: no row of boxes.
     pub fn top_bar(&mut self, area: Area, v: TopBar<'_>) {
+        self.tiered(Tier::Quiet, |p| p.top_bar_inner(area, v));
+    }
+
+    fn top_bar_inner(&mut self, area: Area, v: TopBar<'_>) {
         self.bar(area);
         let inner = Area::new(
             area.x + self.px(12.0),
@@ -91,16 +98,14 @@ impl Painter {
             area.height - self.px(10.0),
         );
 
-        // Left: the name, then audio health.
+        // Left: the name and REC, then audio health only when something is wrong.
         let (name, rest) = inner.split_left(self.px(96.0), self.px(12.0));
         self.wordmark(name);
-        let (health, rest) = rest.split_left(self.px(118.0), self.px(10.0));
-        self.audio_health(health, v.stats, v.sound);
         // REC lights up and shows how long it has been recording.
         let (rec, rest) = rest.split_left(self.px(54.0), self.px(8.0));
         let label = match v.recording {
             Some(seconds) => crate::recorder::clock(seconds),
-            None => "REC".to_string(),
+            None => "Rec".to_string(),
         };
         self.button(
             rec,
@@ -109,8 +114,16 @@ impl Painter {
             th().danger,
             UiAction::Record,
         );
+        let rest = match !v.sound || v.stats.xruns > 0 {
+            true => {
+                let (health, rest) = rest.split_left(self.px(118.0), self.px(10.0));
+                self.audio_health(health, v.stats, v.sound);
+                rest
+            }
+            false => rest,
+        };
 
-        // Right: settings, help, zoom, quantize.
+        // Right: settings, help, quantize, FX. The waveforms zoom with + and −.
         let gap = self.px(6.0);
         let (settings, rest) = rest.split_right(self.px(30.0), gap);
         self.icon_button(
@@ -122,44 +135,40 @@ impl Painter {
         );
         let (help, rest) = rest.split_right(self.px(26.0), gap * 2.0);
         self.button(help, "?", v.help, th().text, UiAction::Help);
-        let (zoom_in, rest) = rest.split_right(self.px(28.0), gap);
-        self.button(zoom_in, "+", false, th().text, UiAction::Zoom(1.0 / 1.25));
-        let (zoom_label, rest) = rest.split_right(self.px(40.0), gap);
-        self.label(
-            zoom_label,
-            format!("{:.1} s", v.zoom_seconds),
-            11.0,
-            th().soft_text,
-            Align::Center,
-        );
-        let (zoom_out, rest) = rest.split_right(self.px(28.0), gap * 2.0);
-        self.button(zoom_out, "−", false, th().text, UiAction::Zoom(1.25));
+        self.divider(inner, help.x - gap);
         let (quantize, rest) = rest.split_right(self.px(86.0), gap);
         self.button(
             quantize,
-            "QUANTIZE",
+            "Quantize",
             v.quantize,
             th().cue,
             UiAction::Quantize,
         );
-
-        // Centre: the phase meter, with the beat FX either side. It gives way to the FX
-        // (the buttons for four decks need more room) down to a size it's still
-        // readable at.
-        let widest = match v.decks.len() > 2 {
-            true => self.px(190.0),
-            false => self.px(240.0),
-        };
-        let spare = area.centre_x() - rest.x - gap * 2.0 - self.fx_left_width();
-        let w = (2.0 * spare).clamp(self.px(160.0), widest);
-        let centre = Area::new(area.centre_x() - w / 2.0, inner.y, w, inner.height);
-        if centre.x > rest.x && centre.right() < rest.right() {
-            self.phase_meter(centre, v.phase_ms);
-            let left = Area::new(rest.x, rest.y, centre.x - rest.x - gap * 2.0, rest.height);
-            let right_x = centre.right() + gap * 2.0;
-            let right = Area::new(right_x, rest.y, rest.right() - right_x, rest.height);
-            self.fx_controls(left, right, &v.fx, v.decks);
+        // FX shows and hides the effects strip, lit while it shows. Hidden with an
+        // effect on, its label is in the effect's colour, so it isn't forgotten.
+        let (fx, rest) = rest.split_right(self.px(48.0), gap * 2.0);
+        let color = super::fx_view::fx_color(&v.fx);
+        match !v.fx_strip && v.fx.on {
+            true => self.tinted_button(fx, "FX", false, color, UiAction::FxStrip),
+            false => self.button(fx, "FX", v.fx_strip, color, UiAction::FxStrip),
         }
+        self.divider(inner, fx.x - gap);
+
+        // Centre: the phase meter, centred on the window.
+        let w = self.px(200.0);
+        if rest.width >= w {
+            let x = (area.centre_x() - w / 2.0).clamp(rest.x, rest.right() - w);
+            self.phase_meter(Area::new(x, rest.y, w, rest.height), v.phase_ms);
+        }
+    }
+
+    /// A hairline between groups of controls in `row`, at `x`.
+    fn divider(&mut self, row: Area, x: f32) {
+        let h = row.height * 0.6;
+        self.fill(
+            Area::new(x.round(), row.y + (row.height - h) / 2.0, self.px(1.0), h),
+            th().line,
+        );
     }
 
     /// The product's mark and name, left aligned in `area`.
@@ -184,116 +193,6 @@ impl Painter {
         let (onset, dj) = text.split_left(self.px(43.0), self.px(4.0));
         self.bold(onset, "Onset", 14.0, th().strong_text, Align::Left);
         self.label(dj, "DJ", 14.0, th().soft_text, Align::Left);
-    }
-
-    /// The width the effect picker needs.
-    fn fx_left_width(&self) -> f32 {
-        self.px(38.0 + 18.0 * 4.0 + 60.0 + 34.0 + 4.0 * 8.0)
-    }
-
-    /// The beat FX: ON, effect and length at `left`; target, level and tempo (TAP) at
-    /// `right`. Parts that don't fit are left out.
-    fn fx_controls(&mut self, left: Area, right: Area, fx: &FxSnapshot, decks: &[DeckId]) {
-        let gap = self.px(4.0);
-        let step = self.px(18.0);
-        let fx_color = match fx.kind.has_tail() {
-            true => th().echo,
-            false => th().filter,
-        };
-        let needed = self.fx_left_width();
-        if left.width >= needed {
-            let (on, rest) = left.split_left(self.px(38.0), gap * 2.0);
-            self.button(on, "FX", fx.on, fx_color, UiAction::Fx(FxControl::ToggleOn));
-            let (prev, rest) = rest.split_left(step, gap);
-            self.icon_button(
-                prev,
-                super::painter::Icon::Left,
-                false,
-                th().text,
-                UiAction::Fx(FxControl::StepKind(-1)),
-            );
-            let (kind, rest) = rest.split_left(self.px(60.0), gap);
-            self.well(kind);
-            self.bold(kind, fx.kind.label(), 10.0, fx_color, Align::Center);
-            self.hit(kind, Control::Button(UiAction::Fx(FxControl::StepKind(1))));
-            let (next, rest) = rest.split_left(step, gap * 2.0);
-            self.icon_button(
-                next,
-                super::painter::Icon::Right,
-                false,
-                th().text,
-                UiAction::Fx(FxControl::StepKind(1)),
-            );
-            let (shorter, rest) = rest.split_left(step, gap);
-            self.icon_button(
-                shorter,
-                super::painter::Icon::Left,
-                false,
-                th().text,
-                UiAction::Fx(FxControl::StepBeats(-1)),
-            );
-            let (beats, rest) = rest.split_left(self.px(34.0), gap);
-            self.label(beats, beats_label(fx.beats), 11.0, th().text, Align::Center);
-            let (longer, _) = rest.split_left(step, gap);
-            self.icon_button(
-                longer,
-                super::painter::Icon::Right,
-                false,
-                th().text,
-                UiAction::Fx(FxControl::StepBeats(1)),
-            );
-        }
-
-        // A target button per deck on screen (narrower with four), then MAIN.
-        let (deck_w, main_w) = match decks.len() > 2 {
-            true => (18.0, 36.0),
-            false => (24.0, 40.0),
-        };
-        let needed = self.px(deck_w * decks.len() as f32 + main_w + 26.0 + 36.0 + 28.0)
-            + gap * (decks.len() + 4) as f32;
-        if right.width >= needed {
-            let mut rest = right;
-            let targets = decks
-                .iter()
-                .map(|&d| (d.letter(), FxTarget::Deck(d), th().decks[d.index()]))
-                .chain([("MAIN", FxTarget::Main, th().text)]);
-            for (label, target, color) in targets {
-                let w = match target {
-                    FxTarget::Main => self.px(main_w),
-                    FxTarget::Deck(_) => self.px(deck_w),
-                };
-                let (cell, after) = rest.split_left(w, gap);
-                self.button(
-                    cell,
-                    label,
-                    fx.target == target,
-                    color,
-                    UiAction::Fx(FxControl::SetTarget(target)),
-                );
-                rest = after;
-            }
-            let (level, rest) = rest.split_left(self.px(26.0), gap * 2.0);
-            self.small_knob(level, fx.level, fx_color, Slider::FxLevel);
-            // TAP shows the FX tempo; once tapped, a click on the tempo goes back to
-            // following the decks.
-            let (tap, rest) = rest.split_left(self.px(36.0), gap);
-            self.button(
-                tap,
-                "TAP",
-                fx.tapped,
-                th().cue,
-                UiAction::Fx(FxControl::Tap),
-            );
-            let (bpm, _) = rest.split_left(self.px(28.0), 0.0);
-            let ink = match fx.tapped {
-                true => th().cue,
-                false => th().soft_text,
-            };
-            self.label(bpm, format!("{:.0}", fx.bpm), 10.0, ink, Align::Left);
-            if fx.tapped {
-                self.hit(bpm, Control::Button(UiAction::Fx(FxControl::AutoTempo)));
-            }
-        }
     }
 
     /// Callback-duration histogram (log-scaled bars) and the xrun count.
@@ -321,8 +220,8 @@ impl Painter {
         }
         let x = area.x + HISTOGRAM_BUCKETS as f32 * (bar_w + gap) + self.px(8.0);
         let (text, color) = match (sound, stats.xruns) {
-            (false, _) => ("NO AUDIO".to_string(), th().danger),
-            (true, 0) => ("audio ok".to_string(), th().soft_text),
+            (false, _) => ("No audio".to_string(), th().danger),
+            (true, 0) => ("Audio OK".to_string(), th().soft_text),
             (true, 1) => ("1 dropout".to_string(), th().danger),
             (true, n) => (format!("{n} dropouts"), th().danger),
         };

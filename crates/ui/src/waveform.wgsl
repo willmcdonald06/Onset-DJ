@@ -18,10 +18,12 @@ struct View {
     bins_per_px: f32,
     span: u32,
     brightness: f32,
-    // 0 = spectrum colours, 1 = three bands.
+    // 0 = spectrum colours, 1 = three bands, 2 = tone.
     style: u32,
     // 1: time runs up the view (later audio higher), amplitude across it.
     vertical: u32,
+    // Tone's colour.
+    tint: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -79,16 +81,36 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     var color: vec3<f32>;
-    if (view.style == 1u) {
-        if (d <= high) {
-            color = vec3(0.85, 0.85, 0.9);
-        } else if (d <= mid) {
-            color = vec3(0.9, 0.42, 0.08);
-        } else if (d <= low) {
-            color = vec3(0.06, 0.25, 0.85);
-        } else {
-            color = vec3(0.12, 0.12, 0.15);
-        }
+    // About a pixel, in units of the half height, to soften the edges between layers.
+    let aa = 1.2 / half;
+    if (view.style == 2u) {
+        // Tone: one hue, the deck's. The bass is a deep body of it, the mids a lighter
+        // layer over that, the highs a pale core; shaded towards the outer edge so the
+        // shape reads as depth rather than a flat block.
+        let t = view.tint.rgb;
+        let body = t * 0.42;
+        let mids = mix(t, vec3(1.0), 0.18);
+        let highs = mix(t, vec3(1.0), 0.72);
+        let edge = d / max(peak, 0.001);
+        color = body * mix(1.0, 0.55, edge);
+        color = mix(color, t * 0.78, 1.0 - smoothstep(low - aa, low + aa, d));
+        color = mix(color, mids, 1.0 - smoothstep(mid - aa, mid + aa, d));
+        color = mix(color, highs, 1.0 - smoothstep(high * 0.8 - aa, high * 0.8 + aa, d));
+    } else if (view.style == 1u) {
+        // Three bands, layered from the outside in: a deep blue body for the bass, amber
+        // mids over it, a white core for the highs. Edges between layers are softened,
+        // and each layer darkens towards its outer edge so the shape has depth.
+        let blue = vec3(0.10, 0.32, 0.92);
+        let amber = vec3(0.98, 0.58, 0.16);
+        let white = vec3(0.96, 0.95, 0.92);
+        let edge = d / max(peak, 0.001);
+        color = vec3(0.08, 0.12, 0.26) * mix(1.0, 0.6, edge);
+        let in_low = 1.0 - smoothstep(low - aa, low + aa, d);
+        let in_mid = 1.0 - smoothstep(mid - aa, mid + aa, d);
+        let in_high = 1.0 - smoothstep(high * 0.85 - aa, high * 0.85 + aa, d);
+        color = mix(color, blue * mix(1.0, 0.62, d / max(low, 0.001)), in_low);
+        color = mix(color, amber * mix(1.0, 0.7, d / max(mid, 0.001)), in_mid * 0.92);
+        color = mix(color, white, in_high * 0.95);
     } else {
         // Spectrum: the hue says where the energy is (red bass, green mids, blue
         // highs), the height how loud it is. Shaded darker towards the outer edge,

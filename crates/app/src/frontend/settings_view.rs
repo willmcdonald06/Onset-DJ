@@ -375,18 +375,26 @@ impl Painter {
             let close_h = p.px(p.finger(26.0, 44.0));
             let close = Area::new(close.x, close.y, close.width, close_h);
             let close_label = match p.touch {
-                true => "DONE",
-                false => "ESC",
+                true => "Done",
+                false => "Esc",
             };
             p.bold(heading, tab.title(), 18.0, th().strong_text, Align::Left);
             p.label(blurb, tab.blurb(), 11.0, th().soft_text, Align::Left);
-            p.button(
-                close,
-                close_label,
-                false,
-                th().text,
-                UiAction::Settings(SettingsAction::Close),
+            let close = Area::new(
+                close.right() - p.px(40.0),
+                close.y,
+                p.px(40.0),
+                close.height,
             );
+            p.tiered(p.quiet_tier(), |p| {
+                p.button(
+                    close,
+                    close_label,
+                    false,
+                    th().text,
+                    UiAction::Settings(SettingsAction::Close),
+                )
+            });
             p.fill(
                 Area::new(rest.x, rest.y - p.px(5.0), rest.width, p.px(1.0)),
                 th().line,
@@ -508,10 +516,10 @@ impl Painter {
             self.bold(control, &row.value, 11.0, th().text, Align::Right);
         } else if id.is_button() {
             let (label, color) = match id {
-                SettingRow::Midi => ("MIDI LEARN", th().warning),
-                SettingRow::ImportSerato => ("IMPORT", th().text),
-                SettingRow::StemModel => ("DOWNLOAD", th().text),
-                _ => ("REMOVE LAST", th().text),
+                SettingRow::Midi => ("MIDI learn", th().warning),
+                SettingRow::ImportSerato => ("Import", th().text),
+                SettingRow::StemModel => ("Download", th().text),
+                _ => ("Remove last", th().text),
             };
             let (learn, value) = control.split_right(self.px(96.0), self.px(6.0));
             self.well(value);
@@ -522,9 +530,11 @@ impl Painter {
                 th().text,
                 Align::Left,
             );
-            self.button(learn, label, false, color, step(1));
-        } else {
-            let arrow = self.px(self.finger(28.0, 48.0));
+            self.tiered(self.quiet_tier(), |p| {
+                p.button(learn, label, false, color, step(1))
+            });
+        } else if self.touch {
+            let arrow = self.px(48.0);
             let (prev, rest) = control.split_left(arrow, self.px(4.0));
             let (next, value) = rest.split_right(arrow, self.px(4.0));
             self.icon_button(prev, Icon::Left, false, th().text, step(-1));
@@ -538,6 +548,22 @@ impl Painter {
             );
             self.hit(value, Control::Button(step(1)));
             self.icon_button(next, Icon::Right, false, th().text, step(1));
+        } else {
+            // One group: ◂ value ▸, the value a segment that steps forward.
+            let group = Area::new(
+                control.x,
+                control.y + (control.height - self.px(26.0)) / 2.0,
+                control.width,
+                self.px(26.0),
+            );
+            self.segmented(group, |p| {
+                let arrow = p.px(28.0);
+                let (prev, rest) = group.split_left(arrow, 0.0);
+                let (next, value) = rest.split_right(arrow, 0.0);
+                p.icon_button(prev, Icon::Left, false, th().text, step(-1));
+                p.button(value, &row.value, false, th().text, step(1));
+                p.icon_button(next, Icon::Right, false, th().text, step(1));
+            });
         }
     }
 
@@ -651,17 +677,17 @@ impl Painter {
                 bar.height - p.px(18.0),
             );
             let (done, rest) = inner.split_right(p.px(72.0), p.px(8.0));
-            p.button(done, "DONE", true, th().warning, UiAction::Learn(LearnAction::Done));
+            p.button(done, "Done", true, th().warning, UiAction::Learn(LearnAction::Done));
             let (clear, rest) = rest.split_right(p.px(92.0), p.px(16.0));
             p.tinted_button(
                 clear,
-                "CLEAR ALL",
+                "Clear all",
                 false,
                 th().danger,
                 UiAction::Learn(LearnAction::Clear),
             );
             let (title, rest) = rest.split_left(p.px(104.0), p.px(12.0));
-            p.bold(title, "MIDI LEARN", 13.0, th().warning, Align::Left);
+            p.bold(title, "MIDI learn", 13.0, th().warning, Align::Left);
             let (top, bottom) = rest.split_top(rest.height / 2.0, 0.0);
             let headline = match (v.controller, v.waiting) {
                 (None, _) => "No MIDI controller found: plug one in (it connects within a \

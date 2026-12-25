@@ -13,9 +13,12 @@
 
 use std::cell::Cell;
 
-use dj_analysis::{Key, Mode};
+use dj_analysis::{Key, Mode, Section};
 use dj_engine::{HOT_CUES, STEM_COUNT};
 use dj_ui::Color;
+
+/// Phrase kinds, in [`Section::ALL`] order.
+const PHRASES: usize = Section::ALL.len();
 
 /// Declares the theme's single colours once: the struct fields, their names in theme
 /// files, and what each is for (written into theme files as comments).
@@ -31,6 +34,8 @@ macro_rules! theme_colors {
             pub hot_cues: [Color; HOT_CUES],
             /// Vocals, melody, bass, drums.
             pub stems: [Color; STEM_COUNT],
+            /// Phrases: intro, groove, buildup, drop, break, outro.
+            pub phrases: [Color; PHRASES],
         }
 
         impl Theme {
@@ -213,80 +218,84 @@ impl Theme {
                 true => bright,
                 false => raised,
             },
-            decks: [blue, orange, aqua, purple],
+            decks: [aqua, pink, purple, soft],
             hot_cues: [red, orange, yellow, green, aqua, blue, purple, pink],
             stems: [green, yellow, red, aqua],
+            phrases: [blue, aqua, yellow, pink, purple, mix(blue, purple, 0.35)],
         }
     }
 
     /// The default: dark, low-contrast surfaces; colour is kept for what matters.
     pub fn dark() -> Self {
+        // Graphite, a little cool; colour only for what is on or needs deciding.
+        let h = |hex: &str| parse_hex(hex).unwrap_or(Color::rgb(1.0, 0.0, 1.0));
         Self {
             name: "dark".into(),
-            background: Color::rgb(0.004, 0.004, 0.005),
-            panel: Color::rgb(0.011, 0.011, 0.013),
-            panel_top: Color::rgb(0.016, 0.016, 0.019),
-            well: Color::rgb(0.005, 0.005, 0.0065),
-            line: Color::rgb(0.04, 0.04, 0.048),
-            lane: Color::rgb(0.006, 0.006, 0.008),
-            button_top: Color::rgb(0.034, 0.034, 0.04),
-            button_bottom: Color::rgb(0.022, 0.022, 0.026),
-            button_held: Color::rgb(0.09, 0.09, 0.105),
-            text: Color::rgb(0.82, 0.82, 0.85),
-            strong_text: Color::rgb(0.95, 0.95, 0.97),
-            soft_text: Color::rgb(0.3, 0.3, 0.33),
-            dim_text: Color::rgb(0.13, 0.13, 0.15),
-            play: Color::rgb(0.12, 0.8, 0.32),
-            cue: Color::rgb(0.98, 0.62, 0.05),
-            loops: Color::rgb(0.22, 0.82, 0.48),
-            danger: Color::rgb(0.92, 0.2, 0.2),
-            warning: Color::rgb(0.98, 0.8, 0.2),
-            playhead: Color::rgb(0.95, 0.95, 0.95),
-            selected_row: Color::rgb(0.035, 0.06, 0.13),
+            background: h("#0a0b0d"),
+            panel: h("#141619"),
+            panel_top: h("#181a1e"),
+            well: h("#0d0e10"),
+            line: h("#272a30"),
+            lane: h("#0c0d0f"),
+            button_top: h("#1c1f23"),
+            button_bottom: h("#181a1e"),
+            button_held: h("#2c3036"),
+            text: h("#e3e5e9"),
+            strong_text: h("#ffffff"),
+            soft_text: h("#8b919a"),
+            dim_text: h("#5c626b"),
+            play: h("#33c96a"),
+            cue: h("#f2b23e"),
+            loops: h("#3cc98c"),
+            danger: h("#ea4c4c"),
+            warning: h("#f0c84a"),
+            playhead: h("#ffffff"),
+            selected_row: h("#1c2638"),
             row_stripe: Color::rgba(1.0, 1.0, 1.0, 0.012),
-            key_lock: Color::rgb(0.45, 0.55, 0.75),
-            filter: Color::rgb(0.6, 0.35, 0.95),
-            echo: Color::rgb(0.3, 0.6, 1.0),
-            meter_low: Color::rgb(0.1, 0.7, 0.3),
-            meter_high: Color::rgb(0.95, 0.25, 0.1),
-            popup: Color::rgb(0.05, 0.05, 0.06),
-            popup_bottom: Color::rgb(0.03, 0.03, 0.037),
-            scrim: Color::rgba(0.0, 0.0, 0.0, 0.7),
-            learn_bar: Color::rgb(0.06, 0.05, 0.02),
-            learn_bar_bottom: Color::rgb(0.035, 0.03, 0.012),
-            knob_top: Color::rgb(0.09, 0.09, 0.105),
-            knob_bottom: Color::rgb(0.035, 0.035, 0.042),
-            fader_top: Color::rgb(0.32, 0.32, 0.36),
-            fader_bottom: Color::rgb(0.12, 0.12, 0.14),
-            bar_line: Color::rgba(1.0, 1.0, 1.0, 0.6),
-            beat_tick: Color::rgba(0.6, 0.6, 0.65, 0.8),
-            bar_number: Color::rgb(0.75, 0.75, 0.78),
+            key_lock: h("#8fa6d4"),
+            filter: h("#9d86ff"),
+            echo: h("#4d9cff"),
+            meter_low: h("#33c96a"),
+            meter_high: h("#ea4c4c"),
+            popup: h("#1b1d21"),
+            popup_bottom: h("#16181b"),
+            scrim: Color::rgba(0.0, 0.0, 0.0, 0.65),
+            learn_bar: h("#2b2714"),
+            learn_bar_bottom: h("#221f10"),
+            knob_top: h("#2b2f35"),
+            knob_bottom: h("#1d2024"),
+            fader_top: h("#3b3f46"),
+            fader_bottom: h("#2e3238"),
+            bar_line: Color::rgba(1.0, 1.0, 1.0, 0.3),
+            beat_tick: Color::rgba(0.55, 0.57, 0.6, 0.5),
+            bar_number: h("#b7bbc2"),
             slip_marker: Color::rgba(1.0, 1.0, 1.0, 0.45),
             played_shade: Color::rgba(0.0, 0.0, 0.0, 0.55),
-            histogram: Color::rgb(0.25, 0.32, 0.45),
-            ink_dark: Color::rgb(0.02, 0.02, 0.025),
-            ink_light: Color::rgb(0.95, 0.95, 0.97),
-            decks: [
-                Color::rgb(0.1, 0.42, 0.95),
-                Color::rgb(0.95, 0.42, 0.06),
-                Color::rgb(0.1, 0.72, 0.68),
-                Color::rgb(0.7, 0.32, 0.95),
-            ],
+            histogram: h("#3b4a66"),
+            ink_dark: h("#0a0b0d"),
+            ink_light: h("#f5f6f8"),
+            // From the logo's gradient (cyan, violet, pink), so decks belong to the
+            // brand rather than to the signal colours; D is silver.
+            decks: [h("#3ec3e6"), h("#ee5f9b"), h("#8f7bff"), h("#c4ccd8")],
             hot_cues: [
-                Color::rgb(0.95, 0.2, 0.2),
-                Color::rgb(0.98, 0.55, 0.1),
-                Color::rgb(0.95, 0.85, 0.15),
-                Color::rgb(0.25, 0.85, 0.3),
-                Color::rgb(0.15, 0.8, 0.85),
-                Color::rgb(0.2, 0.45, 0.95),
-                Color::rgb(0.6, 0.3, 0.95),
-                Color::rgb(0.95, 0.35, 0.75),
+                h("#e5484d"),
+                h("#f0903c"),
+                h("#e6c64a"),
+                h("#46c46b"),
+                h("#35b6cf"),
+                h("#4d7cff"),
+                h("#8f6dff"),
+                h("#e05aa6"),
             ],
-            stems: [
-                Color::rgb(0.25, 0.85, 0.3),
-                Color::rgb(0.95, 0.85, 0.15),
-                Color::rgb(0.95, 0.2, 0.2),
-                Color::rgb(0.15, 0.8, 0.85),
+            stems: [h("#46c46b"), h("#e6c64a"), h("#e5484d"), h("#35b6cf")],
+            // Muted, so phrases read as structure behind the waveform, not as decoration.
+            phrases: [
+                h("#5b75a6"),
+                h("#3f877a"),
+                h("#a8904f"),
+                h("#b55f7e"),
+                h("#776aa8"),
+                h("#5c6793"),
             ],
         }
     }
@@ -358,6 +367,12 @@ impl Theme {
         }
     }
 
+    /// The colour of a kind of phrase.
+    pub fn phrase(&self, section: Section) -> Color {
+        let i = Section::ALL.iter().position(|&s| s == section).unwrap_or(0);
+        self.phrases[i]
+    }
+
     /// Text colour for a lit background: dark on light, light on dark.
     pub fn ink_on(&self, background: Color) -> Color {
         let luminance = 0.2126 * background.r + 0.7152 * background.g + 0.0722 * background.b;
@@ -418,6 +433,7 @@ impl Theme {
         list("decks", &mut theme.decks);
         list("hot_cues", &mut theme.hot_cues);
         list("stems", &mut theme.stems);
+        list("phrases", &mut theme.phrases);
         for key in colors.keys() {
             if !known.contains(&key.as_str()) {
                 problems.push(format!("{key} isn't a theme colour"));
@@ -456,6 +472,10 @@ impl Theme {
         out.push_str(&format!(
             "# Stems: vocals, melody, bass, drums\nstems = [{}]\n",
             list(&self.stems)
+        ));
+        out.push_str(&format!(
+            "# Phrases: intro, groove, buildup, drop, break, outro\nphrases = [{}]\n",
+            list(&self.phrases)
         ));
         out
     }

@@ -141,7 +141,7 @@ pub const PICKS_FOLDERS: bool = cfg!(any(target_os = "ios", target_os = "android
 
 pub const NO_TRACKS: &str = match PICKS_FOLDERS {
     true => {
-        "No tracks yet. Put some in this app's folder in Files, or press ADD FOLDER (USB drives \
+        "No tracks yet. Put some in this app's folder in Files, or press Add folder (USB drives \
          too)."
     }
     false => {

@@ -9,8 +9,11 @@
 //! Not RT-safe.
 
 pub mod beatgrid;
+pub mod downbeat;
+mod downbeat_model;
 pub mod key;
 pub mod onsets;
+pub mod phrase;
 pub mod tempo;
 pub mod transients;
 pub mod waveform;
@@ -18,6 +21,7 @@ pub mod waveform;
 pub use beatgrid::GridEstimate;
 pub use key::{Key, KeyDetector, KeyEstimate, KeyNotation, Mode};
 pub use onsets::KickDetector;
+pub use phrase::{Phrase, Section};
 pub use transients::Transient;
 pub use waveform::{WaveformBuilder, WaveformSummary};
 
@@ -26,7 +30,9 @@ use std::sync::Arc;
 use dj_engine::Track;
 
 /// Bumped whenever an analyser changes its output, so stored results can be redone.
-pub const ANALYSIS_VERSION: u32 = 4;
+pub const ANALYSIS_VERSION: u32 = 5;
+/// How long each [`Timbre`] step is.
+const TIMBRE_STEP_SECONDS: f64 = 0.05;
 
 /// Level (peak, linear) that counts as the track's first sound: -40 dB.
 pub const FIRST_SOUND_LEVEL: f32 = 0.01;
@@ -46,6 +52,19 @@ pub struct TrackAnalysis {
     pub grid: Option<GridEstimate>,
     /// Musical key, unless the track is silent.
     pub key: Option<KeyEstimate>,
+    /// What the track sounds like over time, for phrases (empty without the grid
+    /// analysis).
+    pub timbre: Timbre,
+}
+
+/// The sound of a track, step by step: each step's level in [`tempo::BANDS`]
+/// log-spaced bands (dB). Coarse enough to keep (about 20 steps a second), fine enough
+/// to tell bar from bar.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Timbre {
+    /// Frames per step; the first step starts at frame 0.
+    pub frames_per_step: f64,
+    pub steps: Vec<[f32; tempo::BANDS]>,
 }
 
 impl TrackAnalysis {
@@ -174,7 +193,13 @@ pub fn analyze_frames_with(
     }
     let waveform = waveform.finish();
     let kicks = kicks.finish();
-    let grid = onsets.and_then(|onsets| tempo::estimate(&onsets.finish(), &kicks, sample_rate));
+    let onsets = onsets.map(tempo::OnsetAnalyser::finish);
+    let grid = onsets
+        .as_ref()
+        .and_then(|onsets| tempo::estimate(onsets, &kicks, sample_rate));
+    let timbre = onsets
+        .map(|o| o.timbre(TIMBRE_STEP_SECONDS * f64::from(sample_rate)))
+        .unwrap_or_default();
     TrackAnalysis {
         version: ANALYSIS_VERSION,
         sample_rate,
@@ -183,6 +208,7 @@ pub fn analyze_frames_with(
         grid,
         key: key.and_then(KeyDetector::finish),
         kicks,
+        timbre,
     }
 }
 

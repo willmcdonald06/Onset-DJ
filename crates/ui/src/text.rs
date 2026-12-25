@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use glyphon::cosmic_text::{FeatureTag, FontFeatures};
 use glyphon::{
     Attrs, Buffer, Cache, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache, TextArea,
     TextAtlas, TextBounds, TextRenderer as GlyphonRenderer, Viewport, Weight as GlyphonWeight,
@@ -14,9 +15,13 @@ use glyphon::{
 
 use crate::scene::{Align, Color, Text, Weight};
 
-const FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
-const FONT_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSans-Bold.ttf");
-const FAMILY: &str = "Noto Sans";
+const FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const FONT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const FAMILY: &str = "Inter";
+/// Bold text is drawn semibold: heavy bold looks loud at UI sizes.
+const BOLD: GlyphonWeight = GlyphonWeight::SEMIBOLD;
+/// All-caps labels are spaced out this much (em), as small capitals need.
+const CAPS_TRACKING: f32 = 0.05;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Key {
@@ -46,7 +51,7 @@ impl TextRenderer {
         // in track titles.
         let mut db = fontdb::Database::new();
         db.load_font_data(FONT_REGULAR.to_vec());
-        db.load_font_data(FONT_BOLD.to_vec());
+        db.load_font_data(FONT_SEMIBOLD.to_vec());
         db.load_system_fonts();
         db.set_sans_serif_family(FAMILY);
         let locale = std::env::var("LANG")
@@ -101,9 +106,13 @@ impl TextRenderer {
                 Align::Center => text.x - shaped.width / 2.0,
                 Align::Right => text.x - shaped.width,
             };
-            let right = match text.max_width {
-                Some(max) => left + max,
-                None => width as f32,
+            // Clip to `max_width` on the side away from the alignment, so right-aligned
+            // figures lose their start, not their end.
+            let (clip_left, right) = match (text.max_width, text.align) {
+                (None, _) => (left, width as f32),
+                (Some(max), Align::Left) => (left, left + max),
+                (Some(max), Align::Center) => (text.x - max / 2.0, text.x + max / 2.0),
+                (Some(max), Align::Right) => (text.x - max, text.x),
             };
             Some(TextArea {
                 buffer: &shaped.buffer,
@@ -111,7 +120,7 @@ impl TextRenderer {
                 top: text.y,
                 scale: 1.0,
                 bounds: TextBounds {
-                    left: left.floor() as i32,
+                    left: clip_left.floor() as i32,
                     top: text.y.floor() as i32,
                     right: right.ceil() as i32,
                     bottom: (text.y + text.size * 1.5).ceil() as i32,
@@ -144,6 +153,11 @@ impl TextRenderer {
     }
 }
 
+/// A label in capitals (at least two letters, none lower case).
+fn is_caps(text: &str) -> bool {
+    text.chars().filter(|c| c.is_alphabetic()).count() >= 2 && !text.chars().any(char::is_lowercase)
+}
+
 fn key(text: &Text) -> Key {
     Key {
         content: text.content.clone(),
@@ -157,9 +171,18 @@ fn shape(fonts: &mut FontSystem, text: &Text) -> Shaped {
     buffer.set_size(None, None);
     let weight = match text.weight {
         Weight::Regular => GlyphonWeight::NORMAL,
-        Weight::Bold => GlyphonWeight::BOLD,
+        Weight::Bold => BOLD,
     };
-    let attrs = Attrs::new().family(Family::SansSerif).weight(weight);
+    // Tabular figures everywhere: BPMs, times and counters don't jitter as they change.
+    let mut features = FontFeatures::new();
+    features.enable(FeatureTag::new(b"tnum"));
+    let mut attrs = Attrs::new()
+        .family(Family::SansSerif)
+        .weight(weight)
+        .font_features(features);
+    if is_caps(&text.content) {
+        attrs = attrs.letter_spacing(CAPS_TRACKING);
+    }
     buffer.set_text(&text.content, &attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(fonts, false);
     let width = buffer
