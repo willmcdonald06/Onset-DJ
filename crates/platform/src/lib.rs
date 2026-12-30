@@ -6,9 +6,13 @@
 //!
 //! Not RT-safe.
 
+#[cfg(target_os = "macos")]
+mod bluetooth;
 mod container;
 mod shell;
 
+#[cfg(target_os = "macos")]
+pub use bluetooth::show_bluetooth_midi;
 pub use container::relocate;
 pub use shell::{
     Shell, gpu_work, keyboard_height, set_background, set_keyboard_height, set_picked_folders,

@@ -10,6 +10,8 @@
   with it.
 - A LOOP pad mode: beat loops of 1/4 to 32 beats that stay on until their pad is pressed
   again. The Hercules DJControl Mix Ultra's LOOP button uses it, with rolls under SHIFT.
+- On a Mac, Settings → Controller → Bluetooth controller lists the Bluetooth MIDI
+  controllers nearby, to connect one without leaving the app.
 - Phrases: an intro, drop or any other section is one phrase however long it is
   (no more "intro, intro" at bars 1 and 17), and the intro starts with the sound, not
   with the silence before it.

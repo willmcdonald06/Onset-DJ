@@ -157,7 +157,7 @@ pub const ADDING_FOLDERS: &str = match PICKS_FOLDERS {
 
 /// How a Bluetooth controller is connected here.
 pub const BLUETOOTH: &str = match cfg!(target_os = "macos") {
-    true => "Opens Audio MIDI Setup: Window ▸ Show MIDI Studio, then the Bluetooth button",
+    true => "Turn the controller on, then press Connect beside it in the list",
     false => "Turn the controller on, then pick it in the list. It stays connected",
 };
 
@@ -589,15 +589,11 @@ impl Frontend {
             (shell.connect_bluetooth)();
             return;
         }
-        // macOS connects them in Audio MIDI Setup.
         #[cfg(target_os = "macos")]
-        let connected = std::process::Command::new("open")
-            .args(["-a", "Audio MIDI Setup"])
-            .status()
-            .is_ok_and(|status| status.success());
+        let shown = dj_platform::show_bluetooth_midi();
         #[cfg(not(target_os = "macos"))]
-        let connected = false;
-        if !connected {
+        let shown = false;
+        if !shown {
             self.notify("Couldn't open the list of Bluetooth controllers.".to_string());
         }
     }

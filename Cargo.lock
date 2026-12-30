@@ -778,6 +778,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "libc",
+ "objc2 0.6.5",
  "windows-sys 0.61.2",
 ]
 

@@ -59,7 +59,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 glyphon = "0.12"
 libc = "0.2"
 dunce = "1"
-# iOS
+# iOS and macOS
 objc2 = "0.6"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionRoute", "AVAudioSessionTypes"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
