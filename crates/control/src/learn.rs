@@ -119,6 +119,9 @@ impl std::str::FromStr for MidiInput {
 pub enum PadMode {
     #[default]
     HotCue,
+    /// Loops that stay on until their pad is pressed again.
+    Loop,
+    /// Loops while held, the track carrying on underneath.
     Roll,
     Jump,
     /// Fixing the beatgrid by hand.
@@ -130,8 +133,9 @@ pub enum PadMode {
 }
 
 impl PadMode {
-    pub const ALL: [PadMode; 6] = [
+    pub const ALL: [PadMode; 7] = [
         PadMode::HotCue,
+        PadMode::Loop,
         PadMode::Roll,
         PadMode::Jump,
         PadMode::Grid,
@@ -147,6 +151,7 @@ impl PadMode {
     pub fn name(self) -> &'static str {
         match self {
             PadMode::HotCue => "hot cue",
+            PadMode::Loop => "loop",
             PadMode::Roll => "roll",
             PadMode::Jump => "jump",
             PadMode::Grid => "grid",
@@ -156,6 +161,8 @@ impl PadMode {
     }
 }
 
+/// Beat loop pad lengths in beats, matching the on-screen pads.
+pub const LOOP_BEATS: [f32; 8] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
 /// Roll pad lengths in beats, matching the on-screen pads.
 pub const ROLL_BEATS: [f32; 8] = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
 /// Beat jump pads: back on the top row, forward on the bottom, matching the screen.
@@ -699,6 +706,13 @@ fn pad_lit(mode: PadMode, n: usize, deck: DeckId, state: &EngineSnapshot) -> boo
     let d = state.deck(deck);
     match mode {
         PadMode::HotCue => d.hot_cues.get(n).is_some_and(HotCue::is_set),
+        PadMode::Loop => {
+            let looped = d.loop_region.filter(|_| d.loop_active && !d.rolling);
+            looped.zip(d.grid).is_some_and(|(region, grid)| {
+                let beats = (region.len() / grid.period) as f32;
+                (beats - LOOP_BEATS[n % 8]).abs() < 0.001
+            })
+        }
         PadMode::Roll => d.rolling,
         PadMode::Jump | PadMode::Grid => false,
         PadMode::Stems => {
@@ -758,6 +772,9 @@ fn press_pad(
     let action = match (mode, pressed) {
         (PadMode::HotCue, true) => DeckAction::HotCuePress(pad),
         (PadMode::HotCue, false) => DeckAction::HotCueRelease(pad),
+        (PadMode::Loop, true) => DeckAction::BeatLoop {
+            beats: LOOP_BEATS[pad % 8],
+        },
         (PadMode::Roll, true) => DeckAction::RollPress {
             beats: ROLL_BEATS[pad % 8],
         },

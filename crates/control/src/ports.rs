@@ -17,6 +17,35 @@ pub enum MidiError {
     Connect { port: String, message: String },
 }
 
+/// Keeps the list of MIDI ports up to date while it lives. On macOS and iOS that list
+/// changes only through the run loop of the thread that first started MIDI: without
+/// this, made on the main thread (whose run loop always runs), a controller plugged in
+/// or connected over Bluetooth after the app started is never seen. Elsewhere it holds
+/// nothing.
+pub struct PortWatch {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    _client: Option<MidiInput>,
+}
+
+impl PortWatch {
+    /// Call on the main thread, before anything else uses MIDI.
+    pub fn start() -> Self {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let watch = {
+            let client = MidiInput::new(CLIENT_NAME);
+            if let Err(err) = &client {
+                tracing::warn!("controllers connected later won't be seen: {err}");
+            }
+            Self {
+                _client: client.ok(),
+            }
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let watch = Self {};
+        watch
+    }
+}
+
 /// Names of the MIDI input and output ports: `(inputs, outputs)`.
 pub fn port_names() -> Result<(Vec<String>, Vec<String>), MidiError> {
     let input = MidiInput::new(CLIENT_NAME).map_err(|e| MidiError::Init(e.to_string()))?;

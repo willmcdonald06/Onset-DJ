@@ -20,7 +20,7 @@ mod route;
 mod thread;
 
 pub use learn::{DeckTarget, GlobalTarget, MidiInput, PadMode, Surface, Target};
-pub use ports::{MidiError, MidiPorts, port_names};
+pub use ports::{MidiError, MidiPorts, PortWatch, port_names};
 pub use thread::{ControlRequest, ControlSettings, Controller};
 
 use std::time::Instant;

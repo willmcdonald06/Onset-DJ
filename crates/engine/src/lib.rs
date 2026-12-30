@@ -515,7 +515,10 @@ impl Engine {
                     self.sync.align_phase(&mut self.decks, index);
                 }
             }
-            DeckAction::AutoLoop { .. } | DeckAction::LoopOut | DeckAction::ReloopExit => {
+            DeckAction::AutoLoop { .. }
+            | DeckAction::BeatLoop { .. }
+            | DeckAction::LoopOut
+            | DeckAction::ReloopExit => {
                 let was_looping = self.decks[index].loop_active();
                 self.decks[index].apply(action);
                 let started = !was_looping && self.decks[index].loop_active();

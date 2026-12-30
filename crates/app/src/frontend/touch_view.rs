@@ -39,8 +39,9 @@ pub enum Header {
     Huge,
 }
 
-pub(super) const PAD_TOOLS: [(&str, PadMode); 6] = [
+pub(super) const PAD_TOOLS: [(&str, PadMode); 7] = [
     ("Cues", PadMode::HotCue),
+    ("Beat loop", PadMode::Loop),
     ("Roll", PadMode::Roll),
     ("Jump", PadMode::Jump),
     ("Stems", PadMode::Stems),

@@ -17,8 +17,8 @@ use super::look::{self, space, text};
 use super::painter::{Icon, Painter, Tier, ink_on};
 use super::theme::*;
 use super::{
-    Control, GridEdit, JUMP_PADS, KEY_NUDGE, PadMode, PadState, ROLL_PADS, Slider, TEMPO_FINE,
-    UiAction, clock, stem_pad,
+    Control, GridEdit, JUMP_PADS, KEY_NUDGE, LOOP_PADS, PadMode, PadState, ROLL_PADS, Slider,
+    TEMPO_FINE, UiAction, clock, stem_pad,
 };
 
 /// A deck's key as shown in its header.
@@ -576,6 +576,7 @@ impl Painter {
         let color = th().decks[v.deck.index()];
         let modes = [
             ("Hot cues", PadMode::HotCue),
+            ("Loop", PadMode::Loop),
             ("Roll", PadMode::Roll),
             ("Jump", PadMode::Jump),
             ("Grid", PadMode::Grid),
@@ -850,6 +851,16 @@ impl Painter {
                     self.bold(top, &label, 9.0, ink, Align::Left);
                     self.bold(rest, name, 9.5, ink, Align::Left);
                 }
+            }
+            PadMode::Loop => {
+                let (label, beats) = LOOP_PADS[i];
+                let on = d.loop_active
+                    && !d.rolling
+                    && d.loop_region
+                        .zip(d.grid)
+                        .is_some_and(|(r, g)| ((r.len() / g.period) as f32 - beats).abs() < 0.001);
+                let action = UiAction::Deck(deck, DeckAction::BeatLoop { beats });
+                self.button(pad, label, on, th().loops, action);
             }
             PadMode::Roll => {
                 let (label, beats) = ROLL_PADS[i];

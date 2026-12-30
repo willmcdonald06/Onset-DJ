@@ -111,6 +111,17 @@ const KNOB_TRAVEL: f32 = 160.0;
 const METER_FALL: f32 = 0.025;
 /// Auto-loop lengths, in beats.
 const LOOP_BEATS: (f32, f32) = (1.0 / 32.0, 32.0);
+/// Beat loop pads: label and length in beats.
+const LOOP_PADS: [(&str, f32); 8] = [
+    ("1/4", 0.25),
+    ("1/2", 0.5),
+    ("1", 1.0),
+    ("2", 2.0),
+    ("4", 4.0),
+    ("8", 8.0),
+    ("16", 16.0),
+    ("32", 32.0),
+];
 /// Roll pads: label and length in beats.
 const ROLL_PADS: [(&str, f32); 8] = [
     ("1/16", 0.0625),
@@ -1266,6 +1277,12 @@ impl Frontend {
         let pad = pad % 8;
         match self.decks[deck.index()].pads.mode {
             PadMode::HotCue => UiAction::HotCue(deck, pad),
+            PadMode::Loop => UiAction::Deck(
+                deck,
+                DeckAction::BeatLoop {
+                    beats: LOOP_PADS[pad].1,
+                },
+            ),
             PadMode::Roll => UiAction::Roll(deck, ROLL_PADS[pad].1),
             PadMode::Jump => UiAction::Deck(
                 deck,
@@ -1896,6 +1913,7 @@ impl Frontend {
             SettingsAction::Tab(tab) => self.settings_open = Some(tab.first_row()),
             SettingsAction::Select(row) => self.settings_open = Some(row),
             SettingsAction::Step(SettingRow::Midi, _) => self.start_learning(),
+            SettingsAction::Step(SettingRow::Bluetooth, _) => self.connect_bluetooth(),
             SettingsAction::Step(row, by) => {
                 self.settings_open = Some(row);
                 self.step_setting(row, by);
@@ -1986,6 +2004,7 @@ impl Frontend {
                 self.change_settings(|s| s.key_notation = notation);
             }
             SettingRow::Midi => self.start_learning(),
+            SettingRow::Bluetooth => self.connect_bluetooth(),
             SettingRow::MusicFolders => self.remove_last_music_folder(),
             SettingRow::ImportSerato => self.import_serato(),
             SettingRow::StemModel => {
@@ -2244,6 +2263,10 @@ impl Frontend {
                             .to_string(),
                         ),
                     },
+                    SettingRow::Bluetooth => (
+                        "Bluetooth LE MIDI".to_string(),
+                        touch::BLUETOOTH.to_string(),
+                    ),
                     SettingRow::LoopStartsPlay => (
                         on_off(s.loop_starts_play),
                         match s.loop_starts_play {
@@ -4657,6 +4680,8 @@ fn clock(frames: u64, sample_rate: u32) -> String {
 mod tests {
     #[test]
     fn learned_pads_play_what_the_screen_pads_show() {
+        let loops: Vec<f32> = LOOP_PADS.iter().map(|p| p.1).collect();
+        assert_eq!(loops, dj_control::learn::LOOP_BEATS);
         let roll: Vec<f32> = ROLL_PADS.iter().map(|p| p.1).collect();
         let jump: Vec<f32> = JUMP_PADS.iter().map(|p| p.1).collect();
         assert_eq!(roll, dj_control::learn::ROLL_BEATS);

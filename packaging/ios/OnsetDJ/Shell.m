@@ -4,11 +4,32 @@
 // What the app asks of iOS beyond a window and sound.
 
 #import "Shell.h"
+#import <CoreAudioKit/CoreAudioKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static NSString *const kFolders = @"folders";
 /// How often folders that aren't there (a USB drive, say) are looked for.
 static const int64_t kLookSeconds = 5;
+
+/// The app's screen.
+static UIViewController *root(void) {
+    UIWindow *window = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:UIWindowScene.class]) {
+            window = ((UIWindowScene *)scene).windows.firstObject;
+        }
+    }
+    return window.rootViewController;
+}
+
+/// What a picker is shown over: the app's screen, if nothing is over it already.
+static UIViewController *presenter(void) {
+    UIViewController *over = root();
+    if (over == nil || over.presentedViewController != nil) {
+        return nil;
+    }
+    return over;
+}
 
 // MARK: - Folders
 
@@ -123,14 +144,8 @@ static const int64_t kLookSeconds = 5;
 }
 
 - (void)pick {
-    UIWindow *window = nil;
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if ([scene isKindOfClass:UIWindowScene.class]) {
-            window = ((UIWindowScene *)scene).windows.firstObject;
-        }
-    }
-    UIViewController *over = window.rootViewController;
-    if (over == nil || over.presentedViewController != nil) {
+    UIViewController *over = presenter();
+    if (over == nil) {
         return;
     }
     UIDocumentPickerViewController *picker =
@@ -178,7 +193,45 @@ static const int64_t kLookSeconds = 5;
 
 @end
 
+// MARK: - Bluetooth controllers
+
+/// Apple's list of Bluetooth MIDI controllers nearby. One connected there is a MIDI port
+/// like any other, which the app finds and connects to by itself. iOS keeps the
+/// connection when the list closes.
+@interface OnsetBluetooth : NSObject
+@end
+
+@implementation OnsetBluetooth
+
++ (void)show {
+    UIViewController *over = presenter();
+    if (over == nil) {
+        return;
+    }
+    CABTMIDICentralViewController *list = [CABTMIDICentralViewController new];
+    // The list has no way to close of its own.
+    UIBarButtonItem *done =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                      target:self
+                                                      action:@selector(close)];
+    list.navigationItem.rightBarButtonItem = done;
+    list.title = @"Bluetooth controllers";
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:list];
+    nav.modalPresentationStyle = UIModalPresentationFormSheet;
+    [over presentViewController:nav animated:YES completion:nil];
+}
+
++ (void)close {
+    [root() dismissViewControllerAnimated:YES completion:nil];
+}
+
+@end
+
 // MARK: - For Rust
+
+void onset_connect_bluetooth(void) {
+    [OnsetBluetooth show];
+}
 
 void onset_pick_folder(void) {
     [OnsetFolders.shared pick];

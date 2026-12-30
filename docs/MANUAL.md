@@ -306,6 +306,8 @@ Each deck has eight pads, with these modes:
   it while held on a stopped deck, like CUE. **DELETE** then a pad clears it.
   **Right-click** a set pad to name it, pick its colour (A is the slot's own) or delete
   it. Names and colours show on the pads, and colours on the waveforms too.
+- **LOOP:** loops of 1/4 to 32 beats that stay on. Another pad changes the length; the
+  lit pad again leaves the loop.
 - **ROLL:** hold for a loop roll of 1/16 to 8 beats; the track keeps running underneath
   (shown as a faint playhead) and playback rejoins it when you let go.
 - **JUMP:** jump 1, 2, 4 or 8 beats back (top row) or forward (bottom row).
@@ -426,7 +428,7 @@ controls win over a built-in mapping.
   of turning, so the jog keeps every one it's turned with until another control is
   picked. A platter without a touch sensor just nudges.
 - **Pads**: clicking a pad learns *that pad*, not what it does now, so it follows the
-  deck's pad mode (hot cue, roll, jump, grid, stems, sampler) like the on-screen pad.
+  deck's pad mode (hot cue, loop, roll, jump, grid, stems, sampler) like the on-screen pad.
   The mode tabs above the pads learn as mode buttons, lit while their mode is on.
 - Learned controls win over a built-in mapping, so the DJ-505's can be changed too.
 - Buttons with a state (play, sync, key lock, hot cues, pads, pad modes, loop, slip,

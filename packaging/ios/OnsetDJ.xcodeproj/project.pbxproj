@@ -37,7 +37,7 @@
 				ARCHS = arm64;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				LIBRARY_SEARCH_PATHS = "$(BUILT_PRODUCTS_DIR)";
-				OTHER_LDFLAGS = ("-ldj_ios", "-lc++", "-framework", UIKit, "-framework", Foundation, "-framework", CoreFoundation, "-framework", CoreGraphics, "-framework", Metal, "-framework", QuartzCore, "-framework", AudioToolbox, "-framework", AVFAudio, "-framework", CoreAudio, "-framework", CoreMIDI, "-framework", Security, "-framework", UniformTypeIdentifiers,);
+				OTHER_LDFLAGS = ("-ldj_ios", "-lc++", "-framework", UIKit, "-framework", Foundation, "-framework", CoreFoundation, "-framework", CoreGraphics, "-framework", Metal, "-framework", QuartzCore, "-framework", AudioToolbox, "-framework", AVFAudio, "-framework", CoreAudio, "-framework", CoreMIDI, "-framework", Security, "-framework", UniformTypeIdentifiers, "-framework", CoreAudioKit,);
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -54,7 +54,7 @@
 				ARCHS = arm64;
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
 				LIBRARY_SEARCH_PATHS = "$(BUILT_PRODUCTS_DIR)";
-				OTHER_LDFLAGS = ("-ldj_ios", "-lc++", "-framework", UIKit, "-framework", Foundation, "-framework", CoreFoundation, "-framework", CoreGraphics, "-framework", Metal, "-framework", QuartzCore, "-framework", AudioToolbox, "-framework", AVFAudio, "-framework", CoreAudio, "-framework", CoreMIDI, "-framework", Security, "-framework", UniformTypeIdentifiers,);
+				OTHER_LDFLAGS = ("-ldj_ios", "-lc++", "-framework", UIKit, "-framework", Foundation, "-framework", CoreFoundation, "-framework", CoreGraphics, "-framework", Metal, "-framework", QuartzCore, "-framework", AudioToolbox, "-framework", AVFAudio, "-framework", CoreAudio, "-framework", CoreMIDI, "-framework", Security, "-framework", UniformTypeIdentifiers, "-framework", CoreAudioKit,);
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				TARGETED_DEVICE_FAMILY = "1,2";

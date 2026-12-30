@@ -155,6 +155,12 @@ pub const ADDING_FOLDERS: &str = match PICKS_FOLDERS {
     false => "Drop a folder on the window to add it",
 };
 
+/// How a Bluetooth controller is connected here.
+pub const BLUETOOTH: &str = match cfg!(target_os = "macos") {
+    true => "Opens Audio MIDI Setup: Window ▸ Show MIDI Studio, then the Bluetooth button",
+    false => "Turn the controller on, then pick it in the list. It stays connected",
+};
+
 /// A track row was pressed at `from` and the pointer has moved to `at`: what it holds now.
 /// A finger moving up or down scrolls; sideways it takes the track along.
 pub fn row_moved(pointer: PointerId, track: i64, from: (f32, f32), at: (f32, f32)) -> Grab {
@@ -573,6 +579,26 @@ impl Frontend {
         match dj_platform::shell() {
             Some(shell) => (shell.pick_folder)(),
             None => self.notify("Folders can't be picked here.".to_string()),
+        }
+    }
+
+    /// Let the user connect a Bluetooth MIDI controller. Once connected it is a MIDI
+    /// port, found like a plugged-in one.
+    pub(super) fn connect_bluetooth(&mut self) {
+        if let Some(shell) = dj_platform::shell() {
+            (shell.connect_bluetooth)();
+            return;
+        }
+        // macOS connects them in Audio MIDI Setup.
+        #[cfg(target_os = "macos")]
+        let connected = std::process::Command::new("open")
+            .args(["-a", "Audio MIDI Setup"])
+            .status()
+            .is_ok_and(|status| status.success());
+        #[cfg(not(target_os = "macos"))]
+        let connected = false;
+        if !connected {
+            self.notify("Couldn't open the list of Bluetooth controllers.".to_string());
         }
     }
 

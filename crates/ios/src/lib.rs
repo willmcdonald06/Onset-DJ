@@ -15,6 +15,7 @@ unsafe extern "C" {
     fn onset_pick_folder();
     fn onset_forget_folder() -> bool;
     fn onset_show_folder(path: *const c_char) -> bool;
+    fn onset_connect_bluetooth();
 }
 
 /// How much of the window's bottom the keyboard covers, in points.
@@ -58,6 +59,11 @@ fn show_folder(folder: &Path) -> bool {
     unsafe { onset_show_folder(path.as_ptr()) }
 }
 
+fn connect_bluetooth() {
+    // SAFETY: takes nothing. The app calls this on the main thread.
+    unsafe { onset_connect_bluetooth() }
+}
+
 /// Run the app. Called from the Xcode project's `main`, on the main thread. Only returns
 /// if the app couldn't start.
 #[unsafe(no_mangle)]
@@ -73,6 +79,7 @@ fn run() -> anyhow::Result<()> {
         pick_folder,
         forget_folder,
         show_folder,
+        connect_bluetooth,
     });
     let event_loop = dj_ui::EventLoop::new()?;
     dj_app::run_on(event_loop)

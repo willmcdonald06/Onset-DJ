@@ -17,7 +17,10 @@ use crate::learn::{DeckTarget, JogFeel, MidiInput, PadMode, Surface, Target};
 use crate::{MidiMessage, UiEvent};
 
 /// The presets built in.
-const FILES: [&str; 1] = [include_str!("../presets/ddj-flx4.toml")];
+const FILES: [&str; 2] = [
+    include_str!("../presets/ddj-flx4.toml"),
+    include_str!("../presets/hercules-mix-ultra.toml"),
+];
 
 /// A switch with several positions can send the same press on two channels at once: the
 /// second within this long is the same press.
@@ -53,6 +56,30 @@ struct FileJog {
     rpm: f32,
     /// Tempo bend per tick.
     nudge: f32,
+    /// How a turn is sent: `offset` counts from 64 (Pioneer), `signed` sends 1 for a
+    /// tick forward and 127 for one back (Hercules).
+    #[serde(default)]
+    encoding: JogEncoding,
+}
+
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum JogEncoding {
+    #[default]
+    Offset,
+    Signed,
+}
+
+impl JogEncoding {
+    fn steps(self, raw: u8) -> i32 {
+        match self {
+            JogEncoding::Offset => raw as i32 - 64,
+            JogEncoding::Signed => match raw < 64 {
+                true => raw as i32,
+                false => raw as i32 - 128,
+            },
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -112,6 +139,7 @@ pub struct Preset {
     ports: Vec<String>,
     connect: Vec<Vec<u8>>,
     feel: JogFeel,
+    jog_encoding: JogEncoding,
     controls: Vec<Control>,
     meters: Vec<Meter>,
     /// The last button pressed, and when, to spot the same press sent twice.
@@ -204,6 +232,11 @@ impl Preset {
                 .iter()
                 .map(|message| hex_bytes(message))
                 .collect::<Result<_, _>>()?,
+            jog_encoding: file
+                .jog
+                .as_ref()
+                .map(|jog| jog.encoding)
+                .unwrap_or_default(),
             feel: match file.jog {
                 Some(jog) => JogFeel {
                     scratch_seconds: 60.0 / jog.rpm / jog.ticks_per_turn,
@@ -279,9 +312,9 @@ impl Preset {
             }
             self.last_press = Some((target, input, now));
         }
-        // Jog wheels count from 64; other encoders send 1 and 127.
+        // Jog wheels send as the preset says; other encoders send 1 and 127.
         let steps = match target {
-            Target::Deck(..) => raw as i32 - 64,
+            Target::Deck(..) => self.jog_encoding.steps(raw),
             Target::Global(_) => crate::learn::relative_steps(raw),
         };
         let value = control.read(value);
@@ -406,8 +439,17 @@ mod tests {
 
     impl Rig {
         fn flx4() -> Self {
+            Self::on("DDJ-FLX4:DDJ-FLX4 MIDI 1 28:0")
+        }
+
+        /// As macOS and iOS name it over Bluetooth.
+        fn mix_ultra() -> Self {
+            Self::on("DJControl Mix Ultra Bluetooth")
+        }
+
+        fn on(port: &str) -> Self {
             Self {
-                preset: Preset::for_port("DDJ-FLX4:DDJ-FLX4 MIDI 1 28:0").unwrap(),
+                preset: Preset::for_port(port).unwrap(),
                 surface: Surface::default(),
                 now: Instant::now(),
                 commands: Vec::new(),
@@ -705,6 +747,84 @@ mod tests {
                     pad: 1,
                     pressed: true
                 }
+            ]
+        );
+    }
+
+    #[test]
+    fn signed_jogs_turn_both_ways() {
+        assert_eq!(JogEncoding::Signed.steps(1), 1);
+        assert_eq!(JogEncoding::Signed.steps(2), 2);
+        assert_eq!(JogEncoding::Signed.steps(127), -1);
+        assert_eq!(JogEncoding::Signed.steps(126), -2);
+        assert_eq!(JogEncoding::Offset.steps(0x41), 1);
+        let mut rig = Rig::mix_ultra();
+        // The edge bends.
+        rig.send(&[0xB1, 0x09, 0x01]).send(&[0xB1, 0x09, 0x7F]);
+        let [ahead, behind] = rig.taken()[..] else {
+            panic!()
+        };
+        assert!(matches!(
+            ahead,
+            Command::Deck { deck: DeckId::A, action: DeckAction::Nudge { amount } } if amount > 0.0
+        ));
+        assert!(matches!(
+            behind,
+            Command::Deck { deck: DeckId::A, action: DeckAction::Nudge { amount } } if amount < 0.0
+        ));
+        // The top, touched, scratches: back is back.
+        rig.send(&[0x92, 0x08, 0x7F]).send(&[0xB2, 0x0A, 0x7F]);
+        let [start, moved] = rig.taken()[..] else {
+            panic!()
+        };
+        assert_eq!(start, Command::deck(DeckId::B, DeckAction::ScratchStart));
+        assert!(matches!(
+            moved,
+            Command::Deck { action: DeckAction::ScratchMove { seconds }, .. } if seconds < 0.0
+        ));
+    }
+
+    #[test]
+    fn the_mix_ultra_has_both_decks_and_their_pads() {
+        let mut rig = Rig::mix_ultra();
+        let target = |input: &str| {
+            rig.preset
+                .target(input.parse().unwrap())
+                .map(|t| t.to_string())
+        };
+        for (input, action) in [
+            ("note 2 0x07", "deck A play"),
+            ("note 3 0x06", "deck B cue"),
+            ("note 5 0x06", "deck A start"),
+            ("cc 1 0x00", "crossfader"),
+            ("cc 3 0x00", "deck B fader"),
+            ("note 2 0x10", "deck A pad mode loop"),
+        ] {
+            assert_eq!(target(input).as_deref(), Some(action), "{input}");
+        }
+        rig.send(&[0x96, 0x02, 0x7F]).send(&[0x96, 0x02, 0x00]);
+        assert_eq!(
+            rig.taken(),
+            [
+                deck_a(DeckAction::HotCuePress(2)),
+                deck_a(DeckAction::HotCueRelease(2))
+            ]
+        );
+        // SHIFT clears.
+        rig.send(&[0x97, 0x0A, 0x7F]);
+        assert_eq!(
+            rig.taken(),
+            [Command::deck(DeckId::B, DeckAction::HotCueClear(2))]
+        );
+        // LOOP's pads loop until pressed again; under SHIFT they roll while held.
+        rig.send(&[0x96, 0x12, 0x7F]).send(&[0x96, 0x12, 0x00]);
+        assert_eq!(rig.taken(), [deck_a(DeckAction::BeatLoop { beats: 1.0 })]);
+        rig.send(&[0x96, 0x1A, 0x7F]).send(&[0x96, 0x1A, 0x00]);
+        assert_eq!(
+            rig.taken(),
+            [
+                deck_a(DeckAction::RollPress { beats: 0.25 }),
+                deck_a(DeckAction::RollRelease)
             ]
         );
     }

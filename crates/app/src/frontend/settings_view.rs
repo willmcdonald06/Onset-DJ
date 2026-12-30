@@ -70,7 +70,9 @@ impl SettingsTab {
 
     /// The settings on this page, in order.
     pub fn rows(self) -> impl Iterator<Item = SettingRow> {
-        SettingRow::ALL.into_iter().filter(move |r| r.tab() == self)
+        SettingRow::ALL
+            .into_iter()
+            .filter(move |r| r.tab() == self && r.shown())
     }
 
     pub fn first_row(self) -> SettingRow {
@@ -111,12 +113,13 @@ pub enum SettingRow {
     MusicFolders,
     ImportSerato,
     Midi,
+    Bluetooth,
     SwapPads,
     About,
 }
 
 impl SettingRow {
-    pub const ALL: [SettingRow; 25] = [
+    pub const ALL: [SettingRow; 26] = [
         SettingRow::Device,
         SettingRow::Buffer,
         SettingRow::Output,
@@ -140,6 +143,7 @@ impl SettingRow {
         SettingRow::StemQuality,
         SettingRow::StemDevice,
         SettingRow::Midi,
+        SettingRow::Bluetooth,
         SettingRow::SwapPads,
         SettingRow::About,
     ];
@@ -169,6 +173,7 @@ impl SettingRow {
             SettingRow::ImportSerato => "Import from Serato",
             SettingRow::Crossfader => "Crossfader",
             SettingRow::Midi => "MIDI controller",
+            SettingRow::Bluetooth => "Bluetooth controller",
             SettingRow::SwapPads => "Swap sampler and stem pads",
             SettingRow::About => crate::brand::NAME,
         }
@@ -197,7 +202,9 @@ impl SettingRow {
             | SettingRow::StemModel
             | SettingRow::StemQuality
             | SettingRow::StemDevice => SettingsTab::Analysis,
-            SettingRow::Midi | SettingRow::SwapPads => SettingsTab::Controller,
+            SettingRow::Midi | SettingRow::Bluetooth | SettingRow::SwapPads => {
+                SettingsTab::Controller
+            }
             SettingRow::About => SettingsTab::About,
         }
     }
@@ -223,10 +230,20 @@ impl SettingRow {
         matches!(
             self,
             SettingRow::Midi
+                | SettingRow::Bluetooth
                 | SettingRow::MusicFolders
                 | SettingRow::ImportSerato
                 | SettingRow::StemModel
         )
+    }
+
+    /// Whether this system has it. Bluetooth MIDI is connected by the app on iOS and by
+    /// Audio MIDI Setup on macOS.
+    pub fn shown(self) -> bool {
+        match self {
+            SettingRow::Bluetooth => cfg!(any(target_os = "ios", target_os = "macos")),
+            _ => true,
+        }
     }
 
     /// The row `by` places away on the same page, clamped to it.
@@ -517,6 +534,7 @@ impl Painter {
         } else if id.is_button() {
             let (label, color) = match id {
                 SettingRow::Midi => ("MIDI learn", th().warning),
+                SettingRow::Bluetooth => ("Connect", th().text),
                 SettingRow::ImportSerato => ("Import", th().text),
                 SettingRow::StemModel => ("Download", th().text),
                 _ => ("Remove last", th().text),

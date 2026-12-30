@@ -1,0 +1,421 @@
+# SPDX-FileCopyrightText: 2026 Will McDonald
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Hercules DJControl Mix Ultra, over Bluetooth LE MIDI (its USB port only charges).
+# Hercules publishes no MIDI chart: these messages were read from the controller with
+# `dj --midi-monitor`. They follow Hercules' DJControl Inpulse layout: the mixer and
+# browser on channel 1, decks A and B on 2 and 3 (under SHIFT on 5 and 6), their pads
+# on 7 and 8. SHIFT itself (note 0x04) changes what the controller sends and needs no
+# binding. Every control sends 7 bits.
+#
+# Not mapped: the knob in the middle that sends CC 0x03 on channel 1, and the button that
+# sends note 0x01 on channel 1. Their labels weren't known.
+
+name = "Hercules DJControl Mix Ultra"
+ports = ["djcontrol mix ultra"]
+
+[jog]
+ticks_per_turn = 128
+rpm = 33.333333
+nudge = 0.008
+encoding = "signed"
+
+# Browser and mixer.
+
+[[bindings]]
+midi = "cc 1 0x01"
+action = "browse"
+
+[[bindings]]
+midi = "note 1 0x00"
+action = "browse press"
+
+[[bindings]]
+midi = "cc 1 0x00"
+action = "crossfader"
+
+# Deck A: buttons and wheel on channel 2, under SHIFT on 5, pads on 7.
+[[bindings]]
+midi = "note 2 0x07"
+action = "deck A play"
+
+[[bindings]]
+midi = "note 2 0x06"
+action = "deck A cue"
+
+[[bindings]]
+midi = "note 2 0x05"
+action = "deck A sync"
+
+[[bindings]]
+midi = "note 5 0x07"
+action = "deck A reverse"
+
+[[bindings]]
+midi = "note 5 0x06"
+action = "deck A start"
+
+[[bindings]]
+midi = "note 5 0x05"
+action = "deck A tempo range"
+
+[[bindings]]
+midi = "note 2 0x0D"
+action = "deck A load"
+
+[[bindings]]
+midi = "note 2 0x0C"
+action = "deck A headphone cue"
+
+[[bindings]]
+midi = "note 2 0x08"
+action = "deck A jog touch"
+
+# The top of the platter (it scratches while touched) and its edge (it bends).
+[[bindings]]
+midi = "cc 2 0x0A"
+action = "deck A jog"
+
+[[bindings]]
+midi = "cc 2 0x09"
+action = "deck A jog"
+
+[[bindings]]
+midi = "cc 5 0x0A"
+action = "deck A jog search"
+
+[[bindings]]
+midi = "cc 5 0x09"
+action = "deck A jog search"
+
+[[bindings]]
+midi = "cc 2 0x08"
+action = "deck A tempo"
+
+[[bindings]]
+midi = "cc 2 0x00"
+action = "deck A fader"
+
+[[bindings]]
+midi = "cc 2 0x01"
+action = "deck A eq high"
+
+[[bindings]]
+midi = "cc 2 0x02"
+action = "deck A eq mid"
+
+[[bindings]]
+midi = "cc 2 0x03"
+action = "deck A eq low"
+
+[[bindings]]
+midi = "cc 2 0x04"
+action = "deck A filter"
+
+# Pad mode buttons: four, and four more under SHIFT.
+[[bindings]]
+midi = "note 2 0x0F"
+action = "deck A pad mode hot cue"
+
+[[bindings]]
+midi = "note 2 0x10"
+action = "deck A pad mode loop"
+
+[[bindings]]
+midi = "note 2 0x11"
+action = "deck A pad mode stems"
+
+[[bindings]]
+midi = "note 2 0x12"
+action = "deck A pad mode sampler"
+
+[[bindings]]
+midi = "note 2 0x13"
+action = "deck A pad mode jump"
+
+[[bindings]]
+midi = "note 2 0x14"
+action = "deck A pad mode grid"
+
+[[bindings]]
+midi = "note 2 0x15"
+action = "deck A pad mode stems"
+
+[[bindings]]
+midi = "note 2 0x16"
+action = "deck A pad mode sampler"
+
+# Each mode has 16 notes: its pads, then the pads under SHIFT. LOOP's are loops that
+# stay on, and rolls under SHIFT.
+[[pads]]
+first = "note 7 0x00"
+deck = "A"
+mode = "hot cue"
+
+[[pads]]
+first = "note 7 0x08"
+deck = "A"
+mode = "clear hot cue"
+
+[[pads]]
+first = "note 7 0x10"
+deck = "A"
+mode = "loop"
+
+[[pads]]
+first = "note 7 0x18"
+deck = "A"
+mode = "roll"
+
+[[pads]]
+first = "note 7 0x20"
+deck = "A"
+mode = "stems"
+
+[[pads]]
+first = "note 7 0x28"
+deck = "A"
+mode = "stems"
+
+[[pads]]
+first = "note 7 0x30"
+deck = "A"
+mode = "sampler"
+
+[[pads]]
+first = "note 7 0x38"
+deck = "A"
+mode = "sampler"
+
+[[pads]]
+first = "note 7 0x40"
+deck = "A"
+mode = "jump"
+
+[[pads]]
+first = "note 7 0x48"
+deck = "A"
+mode = "jump"
+
+[[pads]]
+first = "note 7 0x50"
+deck = "A"
+mode = "grid"
+
+[[pads]]
+first = "note 7 0x58"
+deck = "A"
+mode = "grid"
+
+[[pads]]
+first = "note 7 0x60"
+deck = "A"
+mode = "stems"
+
+[[pads]]
+first = "note 7 0x68"
+deck = "A"
+mode = "stems"
+
+[[pads]]
+first = "note 7 0x70"
+deck = "A"
+mode = "sampler"
+
+[[pads]]
+first = "note 7 0x78"
+deck = "A"
+mode = "sampler"
+
+# Deck B: buttons and wheel on channel 3, under SHIFT on 6, pads on 8.
+[[bindings]]
+midi = "note 3 0x07"
+action = "deck B play"
+
+[[bindings]]
+midi = "note 3 0x06"
+action = "deck B cue"
+
+[[bindings]]
+midi = "note 3 0x05"
+action = "deck B sync"
+
+[[bindings]]
+midi = "note 6 0x07"
+action = "deck B reverse"
+
+[[bindings]]
+midi = "note 6 0x06"
+action = "deck B start"
+
+[[bindings]]
+midi = "note 6 0x05"
+action = "deck B tempo range"
+
+[[bindings]]
+midi = "note 3 0x0D"
+action = "deck B load"
+
+[[bindings]]
+midi = "note 3 0x0C"
+action = "deck B headphone cue"
+
+[[bindings]]
+midi = "note 3 0x08"
+action = "deck B jog touch"
+
+# The top of the platter (it scratches while touched) and its edge (it bends).
+[[bindings]]
+midi = "cc 3 0x0A"
+action = "deck B jog"
+
+[[bindings]]
+midi = "cc 3 0x09"
+action = "deck B jog"
+
+[[bindings]]
+midi = "cc 6 0x0A"
+action = "deck B jog search"
+
+[[bindings]]
+midi = "cc 6 0x09"
+action = "deck B jog search"
+
+[[bindings]]
+midi = "cc 3 0x08"
+action = "deck B tempo"
+
+[[bindings]]
+midi = "cc 3 0x00"
+action = "deck B fader"
+
+[[bindings]]
+midi = "cc 3 0x01"
+action = "deck B eq high"
+
+[[bindings]]
+midi = "cc 3 0x02"
+action = "deck B eq mid"
+
+[[bindings]]
+midi = "cc 3 0x03"
+action = "deck B eq low"
+
+[[bindings]]
+midi = "cc 3 0x04"
+action = "deck B filter"
+
+# Pad mode buttons: four, and four more under SHIFT.
+[[bindings]]
+midi = "note 3 0x0F"
+action = "deck B pad mode hot cue"
+
+[[bindings]]
+midi = "note 3 0x10"
+action = "deck B pad mode loop"
+
+[[bindings]]
+midi = "note 3 0x11"
+action = "deck B pad mode stems"
+
+[[bindings]]
+midi = "note 3 0x12"
+action = "deck B pad mode sampler"
+
+[[bindings]]
+midi = "note 3 0x13"
+action = "deck B pad mode jump"
+
+[[bindings]]
+midi = "note 3 0x14"
+action = "deck B pad mode grid"
+
+[[bindings]]
+midi = "note 3 0x15"
+action = "deck B pad mode stems"
+
+[[bindings]]
+midi = "note 3 0x16"
+action = "deck B pad mode sampler"
+
+# Each mode has 16 notes: its pads, then the pads under SHIFT. LOOP's are loops that
+# stay on, and rolls under SHIFT.
+[[pads]]
+first = "note 8 0x00"
+deck = "B"
+mode = "hot cue"
+
+[[pads]]
+first = "note 8 0x08"
+deck = "B"
+mode = "clear hot cue"
+
+[[pads]]
+first = "note 8 0x10"
+deck = "B"
+mode = "loop"
+
+[[pads]]
+first = "note 8 0x18"
+deck = "B"
+mode = "roll"
+
+[[pads]]
+first = "note 8 0x20"
+deck = "B"
+mode = "stems"
+
+[[pads]]
+first = "note 8 0x28"
+deck = "B"
+mode = "stems"
+
+[[pads]]
+first = "note 8 0x30"
+deck = "B"
+mode = "sampler"
+
+[[pads]]
+first = "note 8 0x38"
+deck = "B"
+mode = "sampler"
+
+[[pads]]
+first = "note 8 0x40"
+deck = "B"
+mode = "jump"
+
+[[pads]]
+first = "note 8 0x48"
+deck = "B"
+mode = "jump"
+
+[[pads]]
+first = "note 8 0x50"
+deck = "B"
+mode = "grid"
+
+[[pads]]
+first = "note 8 0x58"
+deck = "B"
+mode = "grid"
+
+[[pads]]
+first = "note 8 0x60"
+deck = "B"
+mode = "stems"
+
+[[pads]]
+first = "note 8 0x68"
+deck = "B"
+mode = "stems"
+
+[[pads]]
+first = "note 8 0x70"
+deck = "B"
+mode = "sampler"
+
+[[pads]]
+first = "note 8 0x78"
+deck = "B"
+mode = "sampler"

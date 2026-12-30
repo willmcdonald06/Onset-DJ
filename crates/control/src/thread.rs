@@ -19,7 +19,8 @@ use crate::learn::{DeckTarget, Learned, MidiInput, PadMode, Surface, Target, por
 use crate::preset::Preset;
 use crate::route::{BuiltIn, Route, route};
 use crate::{
-    Mapping, MidiMessage, MidiPorts, RawMessage, UiEvent, is_timing, mapping_for_port, port_names,
+    Mapping, MidiMessage, MidiPorts, PortWatch, RawMessage, UiEvent, is_timing, mapping_for_port,
+    port_names,
 };
 
 /// How often to look for a controller (when none is connected) or check that the
@@ -65,15 +66,18 @@ pub struct Controller {
     stop: Arc<AtomicBool>,
     requests: mpsc::Sender<ControlRequest>,
     thread: Option<JoinHandle<()>>,
+    _ports: PortWatch,
 }
 
 impl Controller {
-    /// Start the control thread. UI events (browsing, loading) go to `ui`.
+    /// Start the control thread. UI events (browsing, loading) go to `ui`. Call on the
+    /// main thread: see [`PortWatch`].
     pub fn spawn(
         engine: EngineHandle,
         settings: ControlSettings,
         ui: mpsc::Sender<UiEvent>,
     ) -> std::io::Result<Self> {
+        let ports = PortWatch::start();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let (requests, inbox) = mpsc::channel();
@@ -84,6 +88,7 @@ impl Controller {
             stop,
             requests,
             thread: Some(thread),
+            _ports: ports,
         })
     }
 

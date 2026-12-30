@@ -8,6 +8,8 @@
   it hadn't been trained on, against 78% before. Where it is unsure, the old
   harmonic-change method decides. Every phrase starts from bar 1, so phrases improve
   with it.
+- A LOOP pad mode: beat loops of 1/4 to 32 beats that stay on until their pad is pressed
+  again. The Hercules DJControl Mix Ultra's LOOP button uses it, with rolls under SHIFT.
 - Phrases: an intro, drop or any other section is one phrase however long it is
   (no more "intro, intro" at bars 1 and 17), and the intro starts with the sound, not
   with the silence before it.

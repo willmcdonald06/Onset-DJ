@@ -20,6 +20,9 @@
          a controller with a sound card is plugged in. -->
     <key>NSMicrophoneUsageDescription</key>
     <string>Onset DJ doesn't listen. iOS asks this of apps that play on the built-in speakers while a controller is plugged in.</string>
+    <!-- Apple's Bluetooth MIDI picker looks for controllers from inside the app. -->
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Onset DJ uses Bluetooth to connect to wireless DJ controllers.</string>
     <key>UIBackgroundModes</key>
     <array><string>audio</string></array>
     <key>UIApplicationSceneManifest</key>

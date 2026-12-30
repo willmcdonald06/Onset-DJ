@@ -193,6 +193,11 @@ pub enum DeckAction {
     AutoLoop {
         beats: f32,
     },
+    /// Beat loop pad: loop `beats` from the playhead and stay in it. A playing loop takes
+    /// this length instead, or is left if it already has it.
+    BeatLoop {
+        beats: f32,
+    },
     LoopHalve,
     LoopDouble,
     /// Leave the loop, or go back into the last one.
@@ -668,6 +673,7 @@ impl Deck {
                     self.auto_loop(beats as f64);
                 }
             },
+            DeckAction::BeatLoop { beats } => self.beat_loop(beats as f64),
             DeckAction::LoopHalve => self.resize_loop(0.5),
             DeckAction::LoopDouble => self.resize_loop(2.0),
             DeckAction::ReloopExit => self.reloop_exit(),
@@ -1284,16 +1290,37 @@ impl Deck {
         }
     }
 
-    fn resize_loop(&mut self, factor: f64) {
-        let Some(region) = self.loop_region else {
+    fn beat_loop(&mut self, beats: f64) {
+        // A roll still held becomes the loop: letting go of it changes nothing.
+        let was_rolling = self.slip.take().is_some();
+        let Some(region) = self.active_loop() else {
+            self.begin_slip();
+            self.auto_loop(beats);
             return;
         };
-        let Some(resized) = LoopRegion::new(region.start, region.start + region.len() * factor)
-        else {
+        let period = self.beat_period();
+        let same = (region.len() - beats * period).abs() < 0.001 * period;
+        if same && !was_rolling {
+            self.loop_active = false;
+            self.end_slip();
+            return;
+        }
+        self.set_loop_len(region, beats * period);
+    }
+
+    fn resize_loop(&mut self, factor: f64) {
+        if let Some(region) = self.loop_region {
+            self.set_loop_len(region, region.len() * factor);
+        }
+    }
+
+    /// Make the loop `region` `len` frames long, from the same start.
+    fn set_loop_len(&mut self, region: LoopRegion, len: f64) {
+        let Some(resized) = LoopRegion::new(region.start, region.start + len) else {
             return;
         };
         self.loop_region = Some(resized);
-        // Halving can leave the playhead past the new end: wrap it into the loop.
+        // A shorter loop can leave the playhead past the new end: wrap it into the loop.
         let position = self.target_position();
         if self.loop_active && position >= resized.end {
             let into = (position - resized.start).rem_euclid(resized.len());
@@ -2330,6 +2357,41 @@ mod tests {
         assert!(!deck.snapshot().loop_active);
         deck.apply(DeckAction::ReloopExit);
         assert!(deck.snapshot().loop_active);
+    }
+
+    #[test]
+    fn beat_loop_pads_start_resize_and_leave_a_loop() {
+        let mut deck = loaded(400_000);
+        deck.apply(DeckAction::SetBeatGrid {
+            track: TrackId(7),
+            grid: Some(BeatGrid::from_bpm(120.0, 0.0, SR)),
+        });
+        deck.apply(DeckAction::PlayPause);
+        run(&mut deck, 30_000);
+        deck.apply(DeckAction::BeatLoop { beats: 1.0 });
+        let first = deck.snapshot().loop_region.unwrap();
+        assert_eq!(first.len(), 24_000.0);
+        // It is no roll: it stays, and letting go of a pad changes nothing.
+        deck.apply(DeckAction::RollRelease);
+        run(&mut deck, 60_000);
+        let snap = deck.snapshot();
+        assert!(snap.loop_active && !snap.rolling);
+        // Another pad changes the length, from the same start.
+        deck.apply(DeckAction::BeatLoop { beats: 0.5 });
+        run(&mut deck, 1_024);
+        let snap = deck.snapshot();
+        let region = snap.loop_region.unwrap();
+        assert_eq!((region.start, region.len()), (first.start, 12_000.0));
+        assert!(snap.loop_active && region.contains(snap.position as f64));
+        // The same pad again leaves.
+        deck.apply(DeckAction::BeatLoop { beats: 0.5 });
+        assert!(!deck.snapshot().loop_active);
+        // Pressed during a roll, it keeps the loop when the roll pad is let go.
+        deck.apply(DeckAction::RollPress { beats: 0.5 });
+        deck.apply(DeckAction::BeatLoop { beats: 0.5 });
+        deck.apply(DeckAction::RollRelease);
+        let snap = deck.snapshot();
+        assert!(snap.loop_active && !snap.rolling);
     }
 
     #[test]

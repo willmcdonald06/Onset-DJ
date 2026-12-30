@@ -18,6 +18,9 @@ pub struct Shell {
     pub forget_folder: fn() -> bool,
     /// Show a folder in the system's file manager. Returns whether it can.
     pub show_folder: fn(&Path) -> bool,
+    /// Show the system's list of Bluetooth MIDI controllers nearby, to connect one. A
+    /// connected one is a MIDI port like any other.
+    pub connect_bluetooth: fn(),
 }
 
 static SHELL: OnceLock<Shell> = OnceLock::new();
