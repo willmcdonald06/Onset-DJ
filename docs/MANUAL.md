@@ -409,6 +409,18 @@ How it works (`crates/engine/src/stems.rs`):
 file's alignment, residual, size and load time, and can write 20 s with the vocals
 taken out to check by ear.
 
+## Bluetooth controllers
+
+Turn the controller on and press **Connect** in Settings → Controller → **Bluetooth
+controller**. On a Mac that opens Apple's list to pick it from. On Linux the app looks for a
+Bluetooth LE MIDI controller for half a minute and connects the first one it finds, and from
+then on it reconnects that controller by itself (within about ten seconds of switching it
+on; to stop that, remove the device in the system's Bluetooth settings).
+
+If none is found on Linux: check that Bluetooth is on (`rfkill list bluetooth` must not say
+"blocked: yes"; `rfkill unblock bluetooth` fixes a soft block), and that no other computer or
+phone is connected to the controller.
+
 ## MIDI learn
 
 Any MIDI controller works through MIDI learn. Open the settings (**U**) and click the

@@ -49,7 +49,7 @@ use crate::settings::{BUFFER_CHOICES, DisplayMode, Settings, TouchView, tempo_ra
 use crate::stem_model::{self, StemModel};
 use crate::stem_worker::Playhead;
 use crate::tracklist::{self, Tracklist};
-use dj_control::{ControlRequest, DeckTarget, GlobalTarget, Target, UiEvent};
+use dj_control::{BluetoothSearch, ControlRequest, DeckTarget, GlobalTarget, Target, UiEvent};
 use dj_engine::BeatGrid;
 use dj_loader::{LoadEvent, Loader, TrackInfo};
 use dj_separate::Quality;
@@ -2854,6 +2854,16 @@ impl Frontend {
                             format!("{input} can't be {target}: that needs {need}. Try another.");
                     }
                 }
+                UiEvent::Bluetooth(result) => self.notify(match result {
+                    BluetoothSearch::Connected(name) => format!("{name} is on Bluetooth."),
+                    BluetoothSearch::NotFound => "No Bluetooth controller found. Turn it on, and \
+                         disconnect it from other devices."
+                        .to_string(),
+                    BluetoothSearch::Off => {
+                        "Bluetooth is off. Turn it on in the system's settings.".to_string()
+                    }
+                    BluetoothSearch::Failed(why) => format!("Bluetooth didn't connect: {why}"),
+                }),
                 UiEvent::LearnCleared => {
                     if let Some(learning) = &mut self.learning {
                         learning.status = "Cleared every learned control.".to_string();

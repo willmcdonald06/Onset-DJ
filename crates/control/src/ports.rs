@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Will McDonald
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! MIDI ports through `midir`. Not RT-safe.
+//! MIDI ports through `midir`, and on Linux Bluetooth controllers through BlueZ. Not RT-safe.
 
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 
@@ -20,11 +20,14 @@ pub enum MidiError {
 /// Keeps the list of MIDI ports up to date while it lives. On macOS and iOS that list
 /// changes only through the run loop of the thread that first started MIDI: without
 /// this, made on the main thread (whose run loop always runs), a controller plugged in
-/// or connected over Bluetooth after the app started is never seen. Elsewhere it holds
+/// or connected over Bluetooth after the app started is never seen. On Linux it connects
+/// Bluetooth controllers used before when they are switched on. On Windows it holds
 /// nothing.
 pub struct PortWatch {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     _client: Option<MidiInput>,
+    #[cfg(target_os = "linux")]
+    _reconnect: crate::ble::Reconnect,
 }
 
 impl PortWatch {
@@ -40,7 +43,11 @@ impl PortWatch {
                 _client: client.ok(),
             }
         };
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(target_os = "linux")]
+        let watch = Self {
+            _reconnect: crate::ble::Reconnect::start(),
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
         let watch = Self {};
         watch
     }
@@ -60,14 +67,30 @@ pub fn port_names() -> Result<(Vec<String>, Vec<String>), MidiError> {
         .iter()
         .filter_map(|p| output.port_name(p).ok())
         .collect();
+    #[cfg(target_os = "linux")]
+    let (inputs, outputs) = {
+        let (mut inputs, mut outputs): (Vec<String>, Vec<String>) = (inputs, outputs);
+        let bluetooth = crate::ble::port_names();
+        inputs.extend(bluetooth.iter().cloned());
+        outputs.extend(bluetooth);
+        (inputs, outputs)
+    };
     Ok((inputs, outputs))
 }
 
 /// An open input port and, if one matches, the output port of the same device.
 pub struct MidiPorts {
     name: String,
-    _input: MidiInputConnection<()>,
-    output: Option<MidiOutputConnection>,
+    link: Link,
+}
+
+enum Link {
+    System {
+        _input: MidiInputConnection<()>,
+        output: Option<MidiOutputConnection>,
+    },
+    #[cfg(target_os = "linux")]
+    Bluetooth(crate::ble::BlePort),
 }
 
 impl MidiPorts {
@@ -77,6 +100,20 @@ impl MidiPorts {
     where
         F: FnMut(u64, &[u8]) + Send + 'static,
     {
+        #[cfg(target_os = "linux")]
+        if crate::ble::is_port_name(input_name) {
+            return match crate::ble::open(input_name, on_message) {
+                Some(Ok(port)) => Ok(Self {
+                    name: input_name.to_string(),
+                    link: Link::Bluetooth(port),
+                }),
+                Some(Err(message)) => Err(MidiError::Connect {
+                    port: input_name.to_string(),
+                    message,
+                }),
+                None => Err(MidiError::NotFound(input_name.to_string())),
+            };
+        }
         let mut input = MidiInput::new(CLIENT_NAME).map_err(|e| MidiError::Init(e.to_string()))?;
         // Receive everything, including SysEx, for the monitor.
         input.ignore(Ignore::None);
@@ -107,8 +144,10 @@ impl MidiPorts {
 
         Ok(Self {
             name: input_name.to_string(),
-            _input: connection,
-            output,
+            link: Link::System {
+                _input: connection,
+                output,
+            },
         })
     }
 
@@ -119,10 +158,17 @@ impl MidiPorts {
     /// Send a message to the device. Errors are logged, not returned: a lost LED
     /// update shouldn't stop the controller.
     pub fn send(&mut self, bytes: &[u8]) {
-        if let Some(output) = self.output.as_mut() {
-            if let Err(err) = output.send(bytes) {
-                tracing::debug!("MIDI send to {:?} failed: {err}", self.name);
-            }
+        let sent = match &mut self.link {
+            Link::System { output: None, .. } => Ok(()),
+            Link::System {
+                output: Some(output),
+                ..
+            } => output.send(bytes).map_err(|e| e.to_string()),
+            #[cfg(target_os = "linux")]
+            Link::Bluetooth(port) => port.send(bytes).map_err(|e| e.to_string()),
+        };
+        if let Err(err) = sent {
+            tracing::debug!("MIDI send to {:?} failed: {err}", self.name);
         }
     }
 }

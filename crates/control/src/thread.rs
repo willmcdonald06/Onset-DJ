@@ -46,6 +46,10 @@ pub enum ControlRequest {
     /// Bind the next control moved on the controller to `target`.
     Learn(Target),
     CancelLearn,
+    /// Look for a Bluetooth controller and connect it; [`UiEvent::Bluetooth`] says how
+    /// it went.
+    #[cfg(target_os = "linux")]
+    ConnectBluetooth,
     /// Forget every learned control for the connected controller.
     ClearLearned,
     /// Whether the controller's sampler buttons and pads do stems, and the other way
@@ -193,6 +197,13 @@ fn run(
                 ControlRequest::Learn(target) => learning = Some(target),
                 ControlRequest::SwapSamplerStems(on) => surface.swap_sampler_stems = on,
                 ControlRequest::CancelLearn => learning = None,
+                #[cfg(target_os = "linux")]
+                ControlRequest::ConnectBluetooth => {
+                    let ui = ui.clone();
+                    crate::ble::search(move |result| {
+                        let _ = ui.send(UiEvent::Bluetooth(result));
+                    });
+                }
                 ControlRequest::Pads { deck, mode, to_ui } => {
                     surface.pad_mode[deck.index()] = mode;
                     surface.pads_to_ui[deck.index()] = to_ui;

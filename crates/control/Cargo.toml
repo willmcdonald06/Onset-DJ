@@ -20,5 +20,12 @@ toml.workspace = true
 [dev-dependencies]
 midir.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
+# The tests stand in for BlueZ.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { workspace = true, features = ["service", "p2p"] }
+
 [lints]
 workspace = true

@@ -238,10 +238,16 @@ impl SettingRow {
     }
 
     /// Whether this system has it. Bluetooth MIDI is connected in Apple's own list on
-    /// iOS and macOS.
+    /// iOS and macOS, and by the app itself on Linux.
     pub fn shown(self) -> bool {
         match self {
-            SettingRow::Bluetooth => cfg!(any(target_os = "ios", target_os = "macos")),
+            SettingRow::Bluetooth => {
+                cfg!(any(
+                    target_os = "ios",
+                    target_os = "macos",
+                    target_os = "linux"
+                ))
+            }
             _ => true,
         }
     }

@@ -11,6 +11,8 @@
 //!
 //! Not RT-safe; runs on the control thread.
 
+#[cfg(target_os = "linux")]
+mod ble;
 pub mod dj505;
 pub mod learn;
 pub mod monitor;
@@ -57,6 +59,8 @@ pub enum UiEvent {
         input: MidiInput,
         target: Target,
     },
+    /// The search for a Bluetooth controller is over.
+    Bluetooth(BluetoothSearch),
     /// The learned controls were cleared.
     LearnCleared,
     /// A learned pad the UI handles (its mode needs the UI, or the UI has DELETE or
@@ -68,6 +72,17 @@ pub enum UiEvent {
     },
     /// A learned pad mode button switched a deck's pads.
     PadMode(DeckId, PadMode),
+}
+
+/// How a search for a Bluetooth controller ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BluetoothSearch {
+    /// This controller is connected.
+    Connected(String),
+    NotFound,
+    /// Bluetooth is off, or the computer has none.
+    Off,
+    Failed(String),
 }
 
 /// A raw message from a controller (a MIDI message, or later a custom-board packet).

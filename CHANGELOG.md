@@ -12,6 +12,9 @@
   again. The Hercules DJControl Mix Ultra's LOOP button uses it, with rolls under SHIFT.
 - On a Mac, Settings → Controller → Bluetooth controller lists the Bluetooth MIDI
   controllers nearby, to connect one without leaving the app.
+- Bluetooth LE MIDI controllers work on Linux, also where BlueZ is built without its MIDI
+  plugin (as on Fedora). Settings → Controller → Bluetooth controller connects one, and
+  it reconnects by itself from then on.
 - Phrases: an intro, drop or any other section is one phrase however long it is
   (no more "intro, intro" at bars 1 and 17), and the intro starts with the sound, not
   with the silence before it.
