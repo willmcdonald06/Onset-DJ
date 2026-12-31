@@ -23,6 +23,9 @@ midir.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
 # The tests stand in for BlueZ.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { workspace = true, features = ["service", "p2p"] }

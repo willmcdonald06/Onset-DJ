@@ -798,6 +798,14 @@ mod tests {
             ("note 5 0x06", "deck A start"),
             ("cc 1 0x00", "crossfader"),
             ("cc 3 0x00", "deck B fader"),
+            ("cc 2 0x04", "deck A eq high"),
+            ("cc 2 0x03", "deck A eq mid"),
+            ("cc 2 0x02", "deck A eq low"),
+            ("cc 2 0x01", "deck A filter"),
+            ("cc 3 0x04", "deck B eq high"),
+            ("cc 3 0x03", "deck B eq mid"),
+            ("cc 3 0x02", "deck B eq low"),
+            ("cc 3 0x01", "deck B filter"),
             ("note 2 0x10", "deck A pad mode loop"),
         ] {
             assert_eq!(target(input).as_deref(), Some(action), "{input}");

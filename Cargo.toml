@@ -46,6 +46,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 triple_buffer = "9"
 ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 wgpu = "30"
+# The version midir uses.
+windows = { version = "0.62", features = ["Devices_Bluetooth_Advertisement", "Devices_Bluetooth_GenericAttributeProfile", "Devices_Radios", "Foundation_Collections", "Storage_Streams"] }
 winit = "0.30"
 zbus = { version = "6.11", default-features = false, features = ["default-rt"] }
 x11-dl = "2.21"

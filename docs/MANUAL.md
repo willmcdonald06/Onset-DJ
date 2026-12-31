@@ -412,14 +412,17 @@ taken out to check by ear.
 ## Bluetooth controllers
 
 Turn the controller on and press **Connect** in Settings → Controller → **Bluetooth
-controller**. On a Mac that opens Apple's list to pick it from. On Linux the app looks for a
-Bluetooth LE MIDI controller for half a minute and connects the first one it finds, and from
-then on it reconnects that controller by itself (within about ten seconds of switching it
-on; to stop that, remove the device in the system's Bluetooth settings).
+controller**. On a Mac that opens Apple's list to pick it from. On Linux and Windows the app
+shows its own list of the Bluetooth LE MIDI controllers nearby: press **Connect** beside
+yours (or **↑ ↓** and **Enter**). It is then used rather than any other controller, and
+reconnects by itself within about ten seconds of being switched on. **Disconnect** in the
+same list lets it go and stops that.
 
-If none is found on Linux: check that Bluetooth is on (`rfkill list bluetooth` must not say
-"blocked: yes"; `rfkill unblock bluetooth` fixes a soft block), and that no other computer or
-phone is connected to the controller.
+If yours isn't listed, check that no other computer or phone is connected to it. On Linux,
+if the list says Bluetooth is off, `rfkill list bluetooth` must not say "blocked: yes";
+`rfkill unblock bluetooth` fixes a soft block. On Windows, don't pair the controller in
+Windows' own settings: Windows then keeps it to itself. The controllers to reconnect are
+kept in `bluetooth.toml` next to the settings file there; on Linux the system keeps them.
 
 ## MIDI learn
 

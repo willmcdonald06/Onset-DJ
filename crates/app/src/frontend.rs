@@ -4,6 +4,7 @@
 //! The app's UI delegate: keyboard, pointer and dropped files to commands; engine state
 //! to the screen. See [`layout`] for where things go; the views live in the submodules.
 
+mod bluetooth;
 mod browser_view;
 mod chrome;
 mod controller_view;
@@ -49,13 +50,14 @@ use crate::settings::{BUFFER_CHOICES, DisplayMode, Settings, TouchView, tempo_ra
 use crate::stem_model::{self, StemModel};
 use crate::stem_worker::Playhead;
 use crate::tracklist::{self, Tracklist};
-use dj_control::{BluetoothSearch, ControlRequest, DeckTarget, GlobalTarget, Target, UiEvent};
+use dj_control::{ControlRequest, DeckTarget, GlobalTarget, Target, UiEvent};
 use dj_engine::BeatGrid;
 use dj_loader::{LoadEvent, Loader, TrackInfo};
 use dj_separate::Quality;
 use dj_ui::{Delegate, Flow, FrameSize, Input, Key, PointerId, Scene};
 use std::sync::mpsc;
 
+use bluetooth::BluetoothPicker;
 use browser_view::BrowserView;
 use chrome::TopBar;
 use controller_view::MenuButton;
@@ -292,6 +294,8 @@ pub struct Frontend {
     channels: Option<u16>,
     /// The settings screen is open, with this row selected.
     settings_open: Option<SettingRow>,
+    /// The list of Bluetooth controllers, in place of the settings while it is open.
+    bluetooth: Option<BluetoothPicker>,
     /// Output devices, read when the settings screen opens.
     device_names: Vec<String>,
     /// What each sampler slot holds, by file name, for the pads.
@@ -420,6 +424,7 @@ impl Frontend {
             settings_path,
             channels,
             settings_open: None,
+            bluetooth: None,
             sample_names: Default::default(),
             last_sampler_save: Instant::now(),
             device_names: Vec::new(),
@@ -1125,6 +1130,10 @@ impl Frontend {
 
     /// Mouse wheel: over a scrolling waveform, zoom (up zooms in).
     fn scroll(&mut self, x: f32, y: f32, lines: f32) {
+        if self.bluetooth.is_some() {
+            self.choose_bluetooth(-lines.signum() as i32);
+            return;
+        }
         if let Some(row) = self.settings_open {
             let by = -lines.signum() as i32;
             self.settings_open = Some(row.moved(by));
@@ -1918,6 +1927,7 @@ impl Frontend {
                 self.settings_open = Some(row);
                 self.step_setting(row, by);
             }
+            SettingsAction::Bluetooth(action) => self.bluetooth_action(action),
             SettingsAction::Nothing => {}
         }
     }
@@ -2854,16 +2864,7 @@ impl Frontend {
                             format!("{input} can't be {target}: that needs {need}. Try another.");
                     }
                 }
-                UiEvent::Bluetooth(result) => self.notify(match result {
-                    BluetoothSearch::Connected(name) => format!("{name} is on Bluetooth."),
-                    BluetoothSearch::NotFound => "No Bluetooth controller found. Turn it on, and \
-                         disconnect it from other devices."
-                        .to_string(),
-                    BluetoothSearch::Off => {
-                        "Bluetooth is off. Turn it on in the system's settings.".to_string()
-                    }
-                    BluetoothSearch::Failed(why) => format!("Bluetooth didn't connect: {why}"),
-                }),
+                UiEvent::Bluetooth(news) => self.bluetooth_news(news),
                 UiEvent::LearnCleared => {
                     if let Some(learning) = &mut self.learning {
                         learning.status = "Cleared every learned control.".to_string();
@@ -3648,6 +3649,7 @@ impl Delegate for Frontend {
             Input::Scroll { x, y, lines } => self.scroll(x, y, lines),
             Input::KeyDown { key, .. } if self.cue_editor.is_some() => self.cue_editor_key(key),
             Input::KeyDown { repeat: false, .. } if self.show_help => self.show_help = false,
+            Input::KeyDown { key, .. } if self.bluetooth.is_some() => self.bluetooth_key(key),
             Input::KeyDown { key, .. } if self.settings_open.is_some() => self.settings_key(key),
             Input::KeyDown {
                 key: Key::Escape, ..
@@ -4139,7 +4141,10 @@ impl Delegate for Frontend {
                 },
             );
         }
-        if let Some(selected) = self.settings_open {
+        // One or the other: text of popups under a popup would show through it.
+        if let Some(picker) = &self.bluetooth {
+            painter.bluetooth(&layout, picker);
+        } else if let Some(selected) = self.settings_open {
             let rows = self.setting_rows();
             let path = tilde(&self.settings_path);
             painter.settings(

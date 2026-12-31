@@ -96,21 +96,22 @@ action = "deck A tempo"
 midi = "cc 2 0x00"
 action = "deck A fader"
 
+# The knobs count up from the bottom one.
 [[bindings]]
 midi = "cc 2 0x01"
-action = "deck A eq high"
+action = "deck A filter"
 
 [[bindings]]
 midi = "cc 2 0x02"
-action = "deck A eq mid"
-
-[[bindings]]
-midi = "cc 2 0x03"
 action = "deck A eq low"
 
 [[bindings]]
+midi = "cc 2 0x03"
+action = "deck A eq mid"
+
+[[bindings]]
 midi = "cc 2 0x04"
-action = "deck A filter"
+action = "deck A eq high"
 
 # Pad mode buttons: four, and four more under SHIFT.
 [[bindings]]
@@ -289,21 +290,22 @@ action = "deck B tempo"
 midi = "cc 3 0x00"
 action = "deck B fader"
 
+# The knobs count up from the bottom one.
 [[bindings]]
 midi = "cc 3 0x01"
-action = "deck B eq high"
+action = "deck B filter"
 
 [[bindings]]
 midi = "cc 3 0x02"
-action = "deck B eq mid"
-
-[[bindings]]
-midi = "cc 3 0x03"
 action = "deck B eq low"
 
 [[bindings]]
+midi = "cc 3 0x03"
+action = "deck B eq mid"
+
+[[bindings]]
 midi = "cc 3 0x04"
-action = "deck B filter"
+action = "deck B eq high"
 
 # Pad mode buttons: four, and four more under SHIFT.
 [[bindings]]

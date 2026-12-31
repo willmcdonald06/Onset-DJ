@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Will McDonald
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! MIDI ports through `midir`, and on Linux Bluetooth controllers through BlueZ. Not RT-safe.
+//! MIDI ports through `midir`, and on Linux and Windows Bluetooth controllers. Not RT-safe.
 
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 
@@ -20,13 +20,12 @@ pub enum MidiError {
 /// Keeps the list of MIDI ports up to date while it lives. On macOS and iOS that list
 /// changes only through the run loop of the thread that first started MIDI: without
 /// this, made on the main thread (whose run loop always runs), a controller plugged in
-/// or connected over Bluetooth after the app started is never seen. On Linux it connects
-/// Bluetooth controllers used before when they are switched on. On Windows it holds
-/// nothing.
+/// or connected over Bluetooth after the app started is never seen. On Linux and
+/// Windows it connects Bluetooth controllers used before when they are switched on.
 pub struct PortWatch {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     _client: Option<MidiInput>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     _reconnect: crate::ble::Reconnect,
 }
 
@@ -43,11 +42,11 @@ impl PortWatch {
                 _client: client.ok(),
             }
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let watch = Self {
             _reconnect: crate::ble::Reconnect::start(),
         };
-        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux", windows)))]
         let watch = Self {};
         watch
     }
@@ -67,7 +66,7 @@ pub fn port_names() -> Result<(Vec<String>, Vec<String>), MidiError> {
         .iter()
         .filter_map(|p| output.port_name(p).ok())
         .collect();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     let (inputs, outputs) = {
         let (mut inputs, mut outputs): (Vec<String>, Vec<String>) = (inputs, outputs);
         let bluetooth = crate::ble::port_names();
@@ -89,7 +88,7 @@ enum Link {
         _input: MidiInputConnection<()>,
         output: Option<MidiOutputConnection>,
     },
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     Bluetooth(crate::ble::BlePort),
 }
 
@@ -100,7 +99,7 @@ impl MidiPorts {
     where
         F: FnMut(u64, &[u8]) + Send + 'static,
     {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if crate::ble::is_port_name(input_name) {
             return match crate::ble::open(input_name, on_message) {
                 Some(Ok(port)) => Ok(Self {
@@ -164,7 +163,7 @@ impl MidiPorts {
                 output: Some(output),
                 ..
             } => output.send(bytes).map_err(|e| e.to_string()),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Link::Bluetooth(port) => port.send(bytes).map_err(|e| e.to_string()),
         };
         if let Err(err) = sent {

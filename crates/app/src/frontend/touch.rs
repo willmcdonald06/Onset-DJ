@@ -156,10 +156,9 @@ pub const ADDING_FOLDERS: &str = match PICKS_FOLDERS {
 };
 
 /// How a Bluetooth controller is connected here.
-pub const BLUETOOTH: &str = match (cfg!(target_os = "macos"), cfg!(target_os = "linux")) {
-    (true, _) => "Turn the controller on, then press Connect beside it in the list",
-    (_, true) => "Turn the controller on, then press Connect. It reconnects by itself after that",
-    _ => "Turn the controller on, then pick it in the list. It stays connected",
+pub const BLUETOOTH: &str = match cfg!(target_os = "macos") {
+    true => "Turn the controller on, then press Connect beside it in the list",
+    false => "Turn the controller on, then pick it in the list. It stays connected",
 };
 
 /// A track row was pressed at `from` and the pointer has moved to `at`: what it holds now.
@@ -590,22 +589,16 @@ impl Frontend {
             (shell.connect_bluetooth)();
             return;
         }
-        #[cfg(target_os = "linux")]
-        if self.control_requests.is_some() {
-            self.notify("Looking for a Bluetooth controller…".to_string());
-            self.control_request(dj_control::ControlRequest::ConnectBluetooth);
-        } else {
-            self.notify("MIDI is off (--no-midi).".to_string());
+        if cfg!(any(target_os = "linux", windows)) {
+            self.open_bluetooth();
+            return;
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-            #[cfg(target_os = "macos")]
-            let shown = dj_platform::show_bluetooth_midi();
-            #[cfg(not(target_os = "macos"))]
-            let shown = false;
-            if !shown {
-                self.notify("Couldn't open the list of Bluetooth controllers.".to_string());
-            }
+        #[cfg(target_os = "macos")]
+        let shown = dj_platform::show_bluetooth_midi();
+        #[cfg(not(target_os = "macos"))]
+        let shown = false;
+        if !shown {
+            self.notify("Couldn't open the list of Bluetooth controllers.".to_string());
         }
     }
 

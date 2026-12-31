@@ -941,7 +941,8 @@ mod tests {
         let twice = scanned(&mut library, "/old/c.mp3");
         scanned(&mut library, "/new/c.mp3");
         let now = |path: PathBuf| match path.strip_prefix("/old") {
-            Ok(rest) => Path::new("/new").join(rest),
+            // Not `join`: on Windows that puts in a `\`, and this is another file.
+            Ok(rest) => PathBuf::from(format!("/new/{}", rest.display())),
             Err(_) => path,
         };
         library.relocate(now).unwrap();

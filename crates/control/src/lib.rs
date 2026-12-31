@@ -11,7 +11,7 @@
 //!
 //! Not RT-safe; runs on the control thread.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod ble;
 pub mod dj505;
 pub mod learn;
@@ -59,8 +59,8 @@ pub enum UiEvent {
         input: MidiInput,
         target: Target,
     },
-    /// The search for a Bluetooth controller is over.
-    Bluetooth(BluetoothSearch),
+    /// For the list of Bluetooth controllers.
+    Bluetooth(BluetoothNews),
     /// The learned controls were cleared.
     LearnCleared,
     /// A learned pad the UI handles (its mode needs the UI, or the UI has DELETE or
@@ -74,14 +74,35 @@ pub enum UiEvent {
     PadMode(DeckId, PadMode),
 }
 
-/// How a search for a Bluetooth controller ended.
+/// A Bluetooth controller in the list to pick from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BluetoothSearch {
-    /// This controller is connected.
-    Connected(String),
-    NotFound,
+pub struct BluetoothDevice {
+    /// The system's name for it, for [`ControlRequest::BluetoothConnect`].
+    pub id: String,
+    pub name: String,
+    pub state: BluetoothState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BluetoothState {
+    /// On, and free to connect.
+    Nearby,
+    Connecting,
+    Connected,
+    /// Not heard for a while: switched off, or connected to something else.
+    Gone,
+}
+
+/// News for the list of Bluetooth controllers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BluetoothNews {
+    /// Everything found since the list was opened, in a steady order.
+    Devices(Vec<BluetoothDevice>),
     /// Bluetooth is off, or the computer has none.
     Off,
+    /// The controller picked is connected; its MIDI port is `port`.
+    Connected { name: String, port: String },
+    /// Connecting or disconnecting didn't work, and why.
     Failed(String),
 }
 

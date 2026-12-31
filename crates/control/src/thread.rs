@@ -41,15 +41,18 @@ pub struct ControlSettings {
 }
 
 /// What the UI asks of the control thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlRequest {
     /// Bind the next control moved on the controller to `target`.
     Learn(Target),
     CancelLearn,
-    /// Look for a Bluetooth controller and connect it; [`UiEvent::Bluetooth`] says how
-    /// it went.
-    #[cfg(target_os = "linux")]
-    ConnectBluetooth,
+    /// Keep a list of the Bluetooth controllers nearby ([`UiEvent::Bluetooth`]), or stop.
+    /// Only on Linux and Windows, like the next two: elsewhere the system has its own.
+    BluetoothList(bool),
+    /// Connect one from the list, by its id, and use it rather than any other controller.
+    BluetoothConnect(String),
+    /// Disconnect one from the list, and don't reconnect it by itself any more.
+    BluetoothDisconnect(String),
     /// Forget every learned control for the connected controller.
     ClearLearned,
     /// Whether the controller's sampler buttons and pads do stems, and the other way
@@ -81,6 +84,13 @@ impl Controller {
         settings: ControlSettings,
         ui: mpsc::Sender<UiEvent>,
     ) -> std::io::Result<Self> {
+        #[cfg(any(target_os = "linux", windows))]
+        crate::ble::remember_in(
+            settings
+                .mappings
+                .as_ref()
+                .and_then(|folder| Some(folder.parent()?.join("bluetooth.toml"))),
+        );
         let ports = PortWatch::start();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
@@ -171,15 +181,37 @@ fn run(
     let mut next_scan = Instant::now();
     let mut last_feedback = Instant::now();
     let mut warned_unmapped = false;
+    #[cfg(any(target_os = "linux", windows))]
+    let mut picker: Option<crate::ble::Picker> = None;
+    // The port of a controller the user picked, to be used rather than any other.
+    let (chose, chosen) = mpsc::channel::<String>();
+    let mut preferred: Option<String> = None;
+    #[cfg(not(any(target_os = "linux", windows)))]
+    drop(chose);
 
     while !stop.load(Ordering::Relaxed) {
+        if let Some(port) = chosen.try_iter().last() {
+            if active.as_ref().is_some_and(|a| a.ports.name() != port) {
+                if let Some(other) = active.take() {
+                    say_goodbye(other);
+                    let _ = ui.send(UiEvent::Disconnected);
+                }
+            }
+            preferred = Some(port);
+            next_scan = Instant::now();
+        }
         let now = Instant::now();
         if now >= next_scan {
             next_scan = now + SCAN_INTERVAL;
             let was = active.is_some();
             active = match active.take() {
                 Some(current) => check_still_present(current),
-                None => connect(&settings, &sender, &mut warned_unmapped),
+                None => connect(
+                    &settings,
+                    preferred.as_deref(),
+                    &sender,
+                    &mut warned_unmapped,
+                ),
             };
             match (&active, was) {
                 (Some(now), false) => {
@@ -197,13 +229,35 @@ fn run(
                 ControlRequest::Learn(target) => learning = Some(target),
                 ControlRequest::SwapSamplerStems(on) => surface.swap_sampler_stems = on,
                 ControlRequest::CancelLearn => learning = None,
-                #[cfg(target_os = "linux")]
-                ControlRequest::ConnectBluetooth => {
-                    let ui = ui.clone();
-                    crate::ble::search(move |result| {
-                        let _ = ui.send(UiEvent::Bluetooth(result));
+                #[cfg(any(target_os = "linux", windows))]
+                ControlRequest::BluetoothList(open) => {
+                    picker = open.then(|| {
+                        let ui = ui.clone();
+                        let chose = chose.clone();
+                        crate::ble::Picker::open(move |news| {
+                            if let crate::BluetoothNews::Connected { port, .. } = &news {
+                                let _ = chose.send(port.clone());
+                            }
+                            let _ = ui.send(UiEvent::Bluetooth(news));
+                        })
                     });
                 }
+                #[cfg(any(target_os = "linux", windows))]
+                ControlRequest::BluetoothConnect(id) => {
+                    if let Some(picker) = &picker {
+                        picker.connect(id);
+                    }
+                }
+                #[cfg(any(target_os = "linux", windows))]
+                ControlRequest::BluetoothDisconnect(id) => {
+                    if let Some(picker) = &picker {
+                        picker.disconnect(id);
+                    }
+                }
+                #[cfg(not(any(target_os = "linux", windows)))]
+                ControlRequest::BluetoothList(_)
+                | ControlRequest::BluetoothConnect(_)
+                | ControlRequest::BluetoothDisconnect(_) => {}
                 ControlRequest::Pads { deck, mode, to_ui } => {
                     surface.pad_mode[deck.index()] = mode;
                     surface.pads_to_ui[deck.index()] = to_ui;
@@ -303,22 +357,27 @@ fn run(
         }
     }
 
-    if let Some(mut active) = active {
-        let name = active.name();
-        let Active {
-            ports,
-            mapping,
-            preset,
-            ..
-        } = &mut active;
-        if let Some(mapping) = mapping {
-            mapping.on_disconnect(&mut |bytes| ports.send(bytes));
-        }
-        if let Some(preset) = preset {
-            preset.on_disconnect(&mut |bytes| ports.send(bytes));
-        }
-        tracing::info!("disconnected from {name}");
+    if let Some(active) = active {
+        say_goodbye(active);
     }
+}
+
+/// Switch a controller's LEDs off and let it go.
+fn say_goodbye(mut active: Active) {
+    let name = active.name();
+    let Active {
+        ports,
+        mapping,
+        preset,
+        ..
+    } = &mut active;
+    if let Some(mapping) = mapping {
+        mapping.on_disconnect(&mut |bytes| ports.send(bytes));
+    }
+    if let Some(preset) = preset {
+        preset.on_disconnect(&mut |bytes| ports.send(bytes));
+    }
+    tracing::info!("disconnected from {name}");
 }
 
 /// Try to bind the control that sent `bytes` to `target`. Returns whether learning is
@@ -381,6 +440,7 @@ fn is_system_port(name: &str) -> bool {
 /// Find a controller with a mapping and connect to it.
 fn connect(
     settings: &ControlSettings,
+    preferred: Option<&str>,
     sender: &mpsc::Sender<Incoming>,
     warned_unmapped: &mut bool,
 ) -> Option<Active> {
@@ -395,9 +455,11 @@ fn connect(
         }
     };
     let wanted = settings.port.as_ref().map(|p| p.to_lowercase());
+    let preferred = preferred.filter(|p| inputs.iter().any(|name| name == p));
     let candidates: Vec<String> = inputs
         .into_iter()
         .filter(|name| match &wanted {
+            _ if preferred.is_some() => preferred == Some(name),
             Some(wanted) => name.to_lowercase().contains(wanted),
             None => !is_system_port(name),
         })

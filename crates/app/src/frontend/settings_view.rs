@@ -7,6 +7,7 @@
 
 use dj_ui::{Align, Rect};
 
+use super::bluetooth::BluetoothAction;
 use super::layout::{Area, Layout};
 use super::painter::{Icon, Painter};
 use super::theme::*;
@@ -70,9 +71,7 @@ impl SettingsTab {
 
     /// The settings on this page, in order.
     pub fn rows(self) -> impl Iterator<Item = SettingRow> {
-        SettingRow::ALL
-            .into_iter()
-            .filter(move |r| r.tab() == self && r.shown())
+        SettingRow::ALL.into_iter().filter(move |r| r.tab() == self)
     }
 
     pub fn first_row(self) -> SettingRow {
@@ -237,21 +236,6 @@ impl SettingRow {
         )
     }
 
-    /// Whether this system has it. Bluetooth MIDI is connected in Apple's own list on
-    /// iOS and macOS, and by the app itself on Linux.
-    pub fn shown(self) -> bool {
-        match self {
-            SettingRow::Bluetooth => {
-                cfg!(any(
-                    target_os = "ios",
-                    target_os = "macos",
-                    target_os = "linux"
-                ))
-            }
-            _ => true,
-        }
-    }
-
     /// The row `by` places away on the same page, clamped to it.
     pub fn moved(self, by: i32) -> Self {
         let rows: Vec<_> = self.tab().rows().collect();
@@ -272,6 +256,8 @@ pub enum SettingsAction {
     Step(SettingRow, i32),
     /// A click on the panel that hits nothing: keeps it open.
     Nothing,
+    /// In the list of Bluetooth controllers.
+    Bluetooth(BluetoothAction),
 }
 
 /// One row as shown: the current value and a line of detail under it.
